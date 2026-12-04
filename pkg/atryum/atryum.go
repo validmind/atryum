@@ -34,6 +34,7 @@ import (
 	"github.com/validmind/atryum/internal/invocation/policy"
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/secrets"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/telemetry"
 	"github.com/validmind/atryum/pkg/authz"
@@ -281,6 +282,15 @@ func runServer(args []string, o options) error {
 			ConnMaxIdleTime: time.Duration(p.ConnMaxIdleTimeSeconds) * time.Second,
 			ConnMaxLifetime: time.Duration(p.ConnMaxLifetimeSeconds) * time.Second,
 		}.Over(o.dbPool))
+	}
+
+	secretCipher, err := secrets.New(cfg.Server.EncryptionKey)
+	if err != nil {
+		return fmt.Errorf("encryption key: %w", err)
+	}
+	store.SetSecretCipher(secretCipher)
+	if secretCipher == nil {
+		slog.Warn("stored upstream credentials are not encrypted; set ATRYUM_ENCRYPTION_KEY (openssl rand -base64 32) to encrypt them at rest")
 	}
 
 	if err := migrate(db, dialect, o); err != nil {
