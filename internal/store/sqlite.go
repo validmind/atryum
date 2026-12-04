@@ -320,6 +320,10 @@ func (r *ServerRepo) CreateServer(ctx context.Context, upstream mcp.Upstream) er
 	if err != nil {
 		return err
 	}
+	upstream, envJSON, err = sealServerSecrets(upstream, envJSON)
+	if err != nil {
+		return err
+	}
 	endpointSlug := upstream.EndpointSlug
 	if endpointSlug == "" {
 		endpointSlug = mcp.EndpointSlug(upstream.Name)
@@ -338,6 +342,10 @@ func (r *ServerRepo) CreateServer(ctx context.Context, upstream mcp.Upstream) er
 
 func (r *ServerRepo) UpsertServer(ctx context.Context, upstream mcp.Upstream) error {
 	argsJSON, envJSON, err := encodeServerConfig(upstream)
+	if err != nil {
+		return err
+	}
+	upstream, envJSON, err = sealServerSecrets(upstream, envJSON)
 	if err != nil {
 		return err
 	}
@@ -539,6 +547,13 @@ func (r *OAuthRepo) UpsertCredential(ctx context.Context, cred OAuthCredential) 
 		cred.CreatedAt = now
 	}
 	cred.UpdatedAt = now
+	var err error
+	if cred.AccessToken, err = sealSecret(cred.AccessToken); err != nil {
+		return err
+	}
+	if cred.RefreshToken, err = sealSecret(cred.RefreshToken); err != nil {
+		return err
+	}
 	query, args, err := r.sb.Insert("oauth_credentials").
 		Columns("server_name", "access_token", "refresh_token", "token_type", "scope", "expires_at", "created_at", "updated_at").
 		Values(cred.ServerName, cred.AccessToken, emptyToNil(cred.RefreshToken), emptyToNil(cred.TokenType), emptyToNil(cred.Scope), cred.ExpiresAt, cred.CreatedAt, cred.UpdatedAt).
@@ -564,7 +579,13 @@ func (r *OAuthRepo) GetCredential(ctx context.Context, serverName string) (OAuth
 	if err := row.Scan(&cred.ServerName, &cred.AccessToken, &refreshToken, &tokenType, &scope, &expiresAt, &cred.CreatedAt, &cred.UpdatedAt); err != nil {
 		return OAuthCredential{}, err
 	}
-	cred.RefreshToken = refreshToken.String
+	var openErr error
+	if cred.AccessToken, openErr = openSecret(cred.AccessToken); openErr != nil {
+		return OAuthCredential{}, fmt.Errorf("server %q oauth access token: %w", serverName, openErr)
+	}
+	if cred.RefreshToken, openErr = openSecret(refreshToken.String); openErr != nil {
+		return OAuthCredential{}, fmt.Errorf("server %q oauth refresh token: %w", serverName, openErr)
+	}
 	cred.TokenType = tokenType.String
 	cred.Scope = scope.String
 	if expiresAt.Valid {
@@ -584,9 +605,13 @@ func (r *OAuthRepo) DeleteCredential(ctx context.Context, serverName string) err
 }
 
 func (r *OAuthRepo) UpsertConnectSession(ctx context.Context, session OAuthConnectSession) error {
+	codeVerifier, err := sealSecret(session.CodeVerifier)
+	if err != nil {
+		return err
+	}
 	query, args, err := r.sb.Insert("oauth_connect_sessions").
 		Columns("state", "server_name", "status", "code_verifier", "redirect_uri", "started_at", "completed_at", "error_message").
-		Values(session.State, session.ServerName, session.Status, emptyToNil(session.CodeVerifier), session.RedirectURI, session.StartedAt, session.CompletedAt, emptyToNil(derefString(session.ErrorMessage))).
+		Values(session.State, session.ServerName, session.Status, emptyToNil(codeVerifier), session.RedirectURI, session.StartedAt, session.CompletedAt, emptyToNil(derefString(session.ErrorMessage))).
 		Suffix("ON CONFLICT (tenant_id, state) DO UPDATE SET status = excluded.status, code_verifier = excluded.code_verifier, redirect_uri = excluded.redirect_uri, completed_at = excluded.completed_at, error_message = excluded.error_message").
 		ToSql()
 	if err != nil {
@@ -609,7 +634,10 @@ func (r *OAuthRepo) GetConnectSession(ctx context.Context, state string) (OAuthC
 	if err := row.Scan(&session.State, &session.ServerName, &session.Status, &codeVerifier, &session.RedirectURI, &session.StartedAt, &completedAt, &errorMessage); err != nil {
 		return OAuthConnectSession{}, err
 	}
-	session.CodeVerifier = codeVerifier.String
+	var openErr error
+	if session.CodeVerifier, openErr = openSecret(codeVerifier.String); openErr != nil {
+		return OAuthConnectSession{}, fmt.Errorf("oauth connect session code verifier: %w", openErr)
+	}
 	if completedAt.Valid {
 		t := completedAt.Time
 		session.CompletedAt = &t
@@ -633,7 +661,10 @@ func (r *OAuthRepo) GetLatestConnectSessionByServer(ctx context.Context, serverN
 	if err := row.Scan(&session.State, &session.ServerName, &session.Status, &codeVerifier, &session.RedirectURI, &session.StartedAt, &completedAt, &errorMessage); err != nil {
 		return OAuthConnectSession{}, err
 	}
-	session.CodeVerifier = codeVerifier.String
+	var openErr error
+	if session.CodeVerifier, openErr = openSecret(codeVerifier.String); openErr != nil {
+		return OAuthConnectSession{}, fmt.Errorf("oauth connect session code verifier: %w", openErr)
+	}
 	if completedAt.Valid {
 		t := completedAt.Time
 		session.CompletedAt = &t
@@ -739,7 +770,10 @@ func scanServer(scanner interface{ Scan(dest ...any) error }) (mcp.Upstream, err
 	upstream.EndpointSlug = endpointSlug
 	upstream.Mode = mcp.UpstreamMode(mode)
 	upstream.BaseURL = baseURL.String
-	upstream.AuthToken = authToken.String
+	var err error
+	if upstream.AuthToken, err = openSecret(authToken.String); err != nil {
+		return mcp.Upstream{}, fmt.Errorf("server %q auth token: %w", upstream.Name, err)
+	}
 	upstream.Timeout = time.Duration(timeoutSeconds) * time.Second
 	upstream.Command = command.String
 	upstream.Enabled = enabled == 1
@@ -748,7 +782,12 @@ func scanServer(scanner interface{ Scan(dest ...any) error }) (mcp.Upstream, err
 	upstream.OAuthAuthorizeURL = oauthAuthorizeURL.String
 	upstream.OAuthTokenURL = oauthTokenURL.String
 	upstream.OAuthClientID = oauthClientID.String
-	upstream.OAuthClientSecret = oauthClientSecret.String
+	if upstream.OAuthClientSecret, err = openSecret(oauthClientSecret.String); err != nil {
+		return mcp.Upstream{}, fmt.Errorf("server %q oauth client secret: %w", upstream.Name, err)
+	}
+	if envJSON, err = openSecret(envJSON); err != nil {
+		return mcp.Upstream{}, fmt.Errorf("server %q env: %w", upstream.Name, err)
+	}
 	upstream.OAuthScopes = oauthScopes.String
 	upstream.OAuthClientRegistration = mcp.ClientRegistration(oauthClientRegistration.String)
 	if err := json.Unmarshal([]byte(argsJSON), &upstream.Args); err != nil {

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Stored upstream credentials can be encrypted at rest. Set
+  `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`) to a 32-byte base64 or
+  hex key and auth tokens, env and header values, OAuth client secrets, and
+  OAuth tokens are stored with AES-256-GCM, on SQLite and PostgreSQL. It is
+  optional: with no key, values are stored as before and a startup warning says
+  so. Existing plain-text values are read as they are and encrypted the next
+  time they are saved.
+
 ### Fixed
 
 - A `Submit` call left `received` because the process deciding it died before

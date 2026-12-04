@@ -236,6 +236,8 @@ After first-run bootstrap, edit MCP servers through the UI/API; TOML `[[upstream
 
 `server.database_url` selects the storage provider by URL scheme. `postgres://` and `postgresql://` use PostgreSQL via pgx stdlib; `sqlite://`, `file:`, an empty URL, or a bare path use SQLite. Normal tests do not require PostgreSQL; run the optional store integration test with `ATRYUM_POSTGRES_TESTS=1 go test ./internal/store`.
 
+**Encrypting stored credentials.** Upstream credentials (auth tokens, env and header values, OAuth client secrets, and OAuth access and refresh tokens) are stored in plain text unless you set an encryption key. Generate one with `openssl rand -base64 32` and set it as `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`, which the variable overrides); Atryum then encrypts those values with AES-256-GCM before they reach the database, on SQLite and PostgreSQL alike. The key is optional, so a first start needs no setup, and Atryum logs a warning while it is unset. Existing plain-text values keep working and are encrypted the next time they are saved (re-save a server, or reconnect OAuth). Keep the key with your secrets: without it, encrypted values can't be read and Atryum reports an error for that server rather than sending a garbled credential. Changing the key is not supported yet; to move to a new key, re-enter the credentials.
+
 When `backend.base_url` is empty, the ValidMind backend connection check is skipped for local standalone runs. When it is set, startup fails if credentials are missing or `GET /api/atryum/unstable/connection` is rejected. Environment variables override TOML: `VM_BASE_URL`, `VM_MACHINE_KEY`, `VM_MACHINE_SECRET`, and `VM_CONNECTION_TIMEOUT_SECONDS`.
 
 ## Running
