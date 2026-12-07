@@ -10,6 +10,8 @@ import (
 	"github.com/validmind/atryum/internal/store"
 )
 
+const testSecretsKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
 func TestToOperatorServerShowsCredentialError(t *testing.T) {
 	view := toOperatorServer(mcp.Upstream{Name: "locked", Mode: mcp.UpstreamModeHTTP, Enabled: true, CredentialError: `server "locked" auth token: key missing`})
 	if view.CredentialError == "" {
@@ -53,5 +55,41 @@ func TestUpsertRefusesServerWithUndecryptableCredentials(t *testing.T) {
 	}
 	if _, err := repo.GetServerAny(ctx, "echo"); err == nil {
 		t.Fatal("server should be gone")
+	}
+}
+
+// A server whose row holds nothing encrypted (an OAuth public client) can be
+// edited while its OAuth tokens can't be decrypted. Moving it to a new host
+// must still drop the old host's tokens, or they would be sent to the new
+// host once the key is back.
+func TestHostChangeDeletesUndecryptableOAuthTokens(t *testing.T) {
+	cipher, err := secrets.New(testSecretsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetSecretCipher(cipher)
+	t.Cleanup(func() { store.SetSecretCipher(nil) })
+
+	svc, _, oauthRepo := newCredentialTestServiceWithOAuth(t)
+	ctx := context.Background()
+	if _, err := svc.Upsert(ctx, "", OperatorServerUpsertRequest{Name: "notes", Mode: string(mcp.UpstreamModeHTTP), BaseURL: "https://old.example/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := oauthRepo.UpsertCredential(ctx, store.OAuthCredential{ServerName: "notes", AccessToken: "old-host-access", RefreshToken: "old-host-refresh"}); err != nil {
+		t.Fatal(err)
+	}
+
+	store.SetSecretCipher(nil) // the key is lost
+	view, err := svc.Upsert(ctx, "notes", OperatorServerUpsertRequest{Name: "notes", Mode: string(mcp.UpstreamModeHTTP), BaseURL: "https://new.example/mcp"})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if !view.ReauthNeeded {
+		t.Fatalf("moving host should ask for a reconnect: %+v", view)
+	}
+
+	store.SetSecretCipher(cipher) // the key is back
+	if cred, err := oauthRepo.GetCredential(ctx, "notes"); err == nil {
+		t.Fatalf("old host's tokens survived the host change: %+v", cred)
 	}
 }

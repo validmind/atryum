@@ -4377,8 +4377,10 @@ func (s *ServerOperatorService) Upsert(ctx context.Context, name string, req Ope
 	if hostMoved && s.oauthRepo != nil {
 		// The stored OAuth access/refresh tokens were issued for the old
 		// host; they would otherwise be sent to the new one. Reconnecting
-		// gets tokens for the new host.
-		if _, err := s.oauthRepo.GetCredential(ctx, serverName); err == nil {
+		// gets tokens for the new host. Only a missing credential skips the
+		// cleanup: tokens that can't be decrypted (no key, or the wrong one)
+		// are still the old host's, and deleting needs no key.
+		if _, err := s.oauthRepo.GetCredential(ctx, serverName); !errors.Is(err, sql.ErrNoRows) {
 			if err := s.oauthRepo.DeleteCredential(ctx, serverName); err != nil {
 				return OperatorServer{}, fmt.Errorf("remove OAuth credential for the old host: %w", err)
 			}

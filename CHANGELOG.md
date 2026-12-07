@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time they are saved. A server whose credentials can't be decrypted (no key,
   or the wrong one) is listed with a `credential_error` and an alert on the
   Servers page instead of failing the whole list.
+  Once credentials are encrypted, don't roll back to a build without this
+  feature: it can't read the encrypted env and header values, and fails to list
+  servers.
 
 ### Fixed
 
