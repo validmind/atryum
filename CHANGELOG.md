@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OAuth tokens are stored with AES-256-GCM, on SQLite and PostgreSQL. It is
   optional: with no key, values are stored as before and a startup warning says
   so. Existing plain-text values are read as they are and encrypted the next
-  time they are saved.
+  time they are saved. A server whose credentials can't be decrypted (no key,
+  or the wrong one) is listed with a `credential_error` and an alert on the
+  Servers page instead of failing the whole list.
 
 ### Fixed
 

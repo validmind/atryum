@@ -1,17 +1,57 @@
 package api
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/secrets"
+	"github.com/validmind/atryum/internal/store"
 )
 
 func TestToOperatorServerShowsCredentialError(t *testing.T) {
 	view := toOperatorServer(mcp.Upstream{Name: "locked", Mode: mcp.UpstreamModeHTTP, Enabled: true, CredentialError: `server "locked" auth token: key missing`})
-	if view.LastErrorSummary == nil || *view.LastErrorSummary == "" || view.ActionRequired == nil || view.LastCheckOK {
-		t.Fatalf("view should carry the error and an action: %+v", view)
+	if view.CredentialError == "" {
+		t.Fatalf("view should carry the credential error: %+v", view)
 	}
 	if view.HasAuthToken {
 		t.Fatal("blank credentials must not read as a stored token")
+	}
+	if ok := toOperatorServer(mcp.Upstream{Name: "fine", Mode: mcp.UpstreamModeHTTP}); ok.CredentialError != "" {
+		t.Fatalf("a readable server has no credential error: %+v", ok)
+	}
+}
+
+func TestUpsertRefusesServerWithUndecryptableCredentials(t *testing.T) {
+	cipher, err := secrets.New("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetSecretCipher(cipher)
+	t.Cleanup(func() { store.SetSecretCipher(nil) })
+
+	svc, repo := newCredentialTestService(t)
+	ctx := context.Background()
+	createHTTPServerWithSecrets(t, svc)
+
+	// The key is lost. A save that leaves secrets blank ("keep what is
+	// stored") must not go through and replace the encrypted values.
+	store.SetSecretCipher(nil)
+	_, err = svc.Upsert(ctx, "echo", OperatorServerUpsertRequest{Name: "echo", Mode: string(mcp.UpstreamModeHTTP), BaseURL: "https://example.test/mcp"})
+	if err == nil || !strings.Contains(err.Error(), "delete the server") {
+		t.Fatalf("Upsert err = %v, want a refusal that says how to recover", err)
+	}
+
+	list, err := svc.List(ctx, mcp.ServerFilter{})
+	if err != nil || len(list.Items) != 1 || list.Items[0].CredentialError == "" {
+		t.Fatalf("list should flag the server: %+v %v", list, err)
+	}
+	// Deleting works without the key, and the server can then be recreated.
+	if err := svc.Delete(ctx, "echo", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetServerAny(ctx, "echo"); err == nil {
+		t.Fatal("server should be gone")
 	}
 }

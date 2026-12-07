@@ -6,6 +6,7 @@ import {
   Alert,
   AlertDescription,
   AlertIcon,
+  AlertTitle,
   Badge,
   Box,
   Button,
@@ -558,6 +559,19 @@ const Servers: React.FC = () => {
                     <Alert status={statusMsg.isError ? 'error' : 'success'} borderRadius="md" py={2}>
                       <AlertIcon />
                       <AlertDescription fontSize="sm">{statusMsg.text}</AlertDescription>
+                    </Alert>
+                  )}
+
+                  {currentServer?.credential_error && (
+                    <Alert status="error" borderRadius="md" py={2} alignItems="flex-start">
+                      <AlertIcon />
+                      <Box>
+                        <AlertTitle fontSize="sm">Stored credentials can't be read</AlertTitle>
+                        <AlertDescription fontSize="sm">
+                          {currentServer.credential_error}. Set ATRYUM_ENCRYPTION_KEY to the key they were saved
+                          with and restart, or delete this server and create it again.
+                        </AlertDescription>
+                      </Box>
                     </Alert>
                   )}
 
