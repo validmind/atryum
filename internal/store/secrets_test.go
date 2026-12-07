@@ -159,3 +159,50 @@ func TestOAuthSecretsEncryptedAtRest(t *testing.T) {
 		t.Fatalf("latest session round trip: %+v %v", s, err)
 	}
 }
+
+func TestListServersToleratesUndecryptableRow(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	if err := InitDB(db); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewServerRepo(db)
+	ctx := context.Background()
+	// "a-plain" is stored before any key exists; "b-sealed" under the key.
+	plain := secretUpstream()
+	plain.Name = "a-plain"
+	if err := repo.CreateServer(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	useCipher(t, storeTestKey)
+	sealed := secretUpstream()
+	sealed.Name = "b-sealed"
+	if err := repo.CreateServer(ctx, sealed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lose the key: the sealed server is listed with an error and no
+	// credentials, and the plain one is untouched.
+	SetSecretCipher(nil)
+	items, total, err := repo.ListServers(ctx, mcp.ServerFilter{})
+	if err != nil || total != 2 || len(items) != 2 {
+		t.Fatalf("list = %d items, total %d, err %v", len(items), total, err)
+	}
+	if items[0].CredentialError != "" || items[0].AuthToken != "bearer-abc" {
+		t.Fatalf("plain server: %+v", items[0])
+	}
+	bad := items[1]
+	if bad.CredentialError == "" || bad.AuthToken != "" || bad.OAuthClientSecret != "" || len(bad.AuthHeaders) != 0 || len(bad.Env) != 0 {
+		t.Fatalf("sealed server should be flagged and blank: %+v", bad)
+	}
+	// Reading it by name stays strict, so nothing can use or re-save blanks.
+	if _, err := repo.GetServerAny(ctx, "b-sealed"); err == nil {
+		t.Fatal("GetServerAny must fail without the key")
+	}
+	// And with the wrong key.
+	useCipher(t, "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU=")
+	items, _, err = repo.ListServers(ctx, mcp.ServerFilter{})
+	if err != nil || items[1].CredentialError == "" {
+		t.Fatalf("wrong key list: %+v %v", items, err)
+	}
+}

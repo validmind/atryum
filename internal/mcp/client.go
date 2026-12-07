@@ -116,6 +116,10 @@ type Upstream struct {
 	OAuthClientID      string
 	OAuthClientSecret  string
 	OAuthScopes        string
+	// CredentialError is set, by a listing only, when this server's stored
+	// credentials can't be decrypted. Its credential fields are then blank:
+	// show the server, but never call the upstream with it.
+	CredentialError string
 	// OAuthClientRegistration records HOW the OAuth client_id was obtained,
 	// independent of which strategy is now driving the live flow. After DCR
 	// runs, OAuthProviderID flips to oauth_pkce / oauth_client_secret
@@ -453,6 +457,9 @@ func (r *Resolver) ListAll(ctx context.Context) ([]Upstream, error) {
 		if len(upstreams) > 0 {
 			out := upstreams[:0]
 			for _, u := range upstreams {
+				if u.CredentialError != "" {
+					continue // its credentials are blank; calling it would go out unauthenticated
+				}
 				resolved, err := r.credential(ctx, u)
 				if err != nil {
 					continue // the caller has no credential for this one

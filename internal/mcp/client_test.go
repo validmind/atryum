@@ -827,3 +827,17 @@ func writeTestSSEEvents(w http.ResponseWriter, events ...[]string) {
 		_, _ = w.Write([]byte("\n"))
 	}
 }
+
+func TestResolverListAllSkipsServersWithUndecryptableCredentials(t *testing.T) {
+	resolver := NewResolver(fakeServerStore{upstreams: []Upstream{
+		{Name: "good", Mode: UpstreamModeHTTP, BaseURL: "https://good.test", AuthToken: "tok", Enabled: true},
+		{Name: "locked", Mode: UpstreamModeHTTP, BaseURL: "https://locked.test", Enabled: true, CredentialError: "no key"},
+	}}, config.Config{})
+	got, err := resolver.ListAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "good" {
+		t.Fatalf("ListAll = %+v, want only the server with usable credentials", got)
+	}
+}

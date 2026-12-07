@@ -493,7 +493,7 @@ func (r *ServerRepo) ListServers(ctx context.Context, filter mcp.ServerFilter) (
 	defer rows.Close()
 	var out []mcp.Upstream
 	for rows.Next() {
-		upstream, err := scanServer(rows)
+		upstream, err := scanServerRow(rows, true)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -752,6 +752,15 @@ func nullIfEmpty(s string) any {
 }
 
 func scanServer(scanner interface{ Scan(dest ...any) error }) (mcp.Upstream, error) {
+	return scanServerRow(scanner, false)
+}
+
+// scanServerRow reads a server row. A credential that can't be decrypted
+// (no key, or the wrong one) is an error, unless lenient: then the row is
+// returned with its credentials blank and CredentialError set, so a listing
+// can show the other servers. A lenient result must never be used to call the
+// upstream.
+func scanServerRow(scanner interface{ Scan(dest ...any) error }, lenient bool) (mcp.Upstream, error) {
 	var upstream mcp.Upstream
 	var mode string
 	var endpointSlug string
@@ -770,10 +779,18 @@ func scanServer(scanner interface{ Scan(dest ...any) error }) (mcp.Upstream, err
 	upstream.EndpointSlug = endpointSlug
 	upstream.Mode = mcp.UpstreamMode(mode)
 	upstream.BaseURL = baseURL.String
-	var err error
-	if upstream.AuthToken, err = openSecret(authToken.String); err != nil {
-		return mcp.Upstream{}, fmt.Errorf("server %q auth token: %w", upstream.Name, err)
+	var credErr error
+	open := func(label, value string) string {
+		out, err := openSecret(value)
+		if err != nil {
+			if credErr == nil {
+				credErr = fmt.Errorf("server %q %s: %w", upstream.Name, label, err)
+			}
+			return ""
+		}
+		return out
 	}
+	upstream.AuthToken = open("auth token", authToken.String)
 	upstream.Timeout = time.Duration(timeoutSeconds) * time.Second
 	upstream.Command = command.String
 	upstream.Enabled = enabled == 1
@@ -782,11 +799,14 @@ func scanServer(scanner interface{ Scan(dest ...any) error }) (mcp.Upstream, err
 	upstream.OAuthAuthorizeURL = oauthAuthorizeURL.String
 	upstream.OAuthTokenURL = oauthTokenURL.String
 	upstream.OAuthClientID = oauthClientID.String
-	if upstream.OAuthClientSecret, err = openSecret(oauthClientSecret.String); err != nil {
-		return mcp.Upstream{}, fmt.Errorf("server %q oauth client secret: %w", upstream.Name, err)
-	}
-	if envJSON, err = openSecret(envJSON); err != nil {
-		return mcp.Upstream{}, fmt.Errorf("server %q env: %w", upstream.Name, err)
+	upstream.OAuthClientSecret = open("oauth client secret", oauthClientSecret.String)
+	envJSON = open("env", envJSON)
+	if credErr != nil {
+		if !lenient {
+			return mcp.Upstream{}, credErr
+		}
+		upstream.CredentialError = credErr.Error()
+		envJSON = "{}"
 	}
 	upstream.OAuthScopes = oauthScopes.String
 	upstream.OAuthClientRegistration = mcp.ClientRegistration(oauthClientRegistration.String)
