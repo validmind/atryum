@@ -568,8 +568,8 @@ const Servers: React.FC = () => {
                       <Box>
                         <AlertTitle fontSize="sm">Stored credentials can't be read</AlertTitle>
                         <AlertDescription fontSize="sm">
-                          {currentServer.credential_error}. Set ATRYUM_ENCRYPTION_KEY to the key they were saved
-                          with and restart, or delete this server and create it again.
+                          {currentServer.credential_error}. Restart with the key these credentials were saved
+                          with, or delete this server and create it again.
                         </AlertDescription>
                       </Box>
                     </Alert>
