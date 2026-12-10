@@ -204,6 +204,12 @@ type ServerConfig struct {
 	// 0600). Defaults to atryum-operator-token beside the SQLite database,
 	// or in the working directory when database_url is set.
 	OperatorTokenFile string `toml:"operator_token_file"`
+	// EncryptionKey turns on encryption at rest for stored upstream
+	// credentials (auth tokens, env and header values, OAuth secrets and
+	// tokens): 32 bytes, base64 or hex (`openssl rand -base64 32`). Prefer
+	// ATRYUM_ENCRYPTION_KEY, which overrides this. When neither is set,
+	// credentials are stored in plain text.
+	EncryptionKey string `toml:"encryption_key"`
 }
 
 type DatabasePoolConfig struct {
@@ -269,6 +275,9 @@ func Load(path string) (Config, error) {
 // applyOperatorEnv lets ATRYUM_OPERATOR_TOKEN and ATRYUM_OPERATOR_API_OPEN
 // override the TOML values.
 func (c *ServerConfig) applyOperatorEnv() {
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_ENCRYPTION_KEY")); value != "" {
+		c.EncryptionKey = value
+	}
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_OPERATOR_TOKEN")); value != "" {
 		c.OperatorToken = value
 	}

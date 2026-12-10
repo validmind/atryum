@@ -185,6 +185,9 @@ export interface Server {
   last_error_summary?: string | null;
   last_checked_at?: string | null;
   last_check_ok?: boolean;
+  // Set when the stored credentials can't be decrypted (no encryption key, or
+  // the wrong one). The credential fields are then blank.
+  credential_error?: string;
 }
 
 export interface ServerInput {

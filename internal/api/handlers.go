@@ -307,34 +307,39 @@ type DenyRequest struct {
 // the keys of Env say what is stored, the same way HasOAuthClientSecret does
 // for the OAuth client secret.
 type OperatorServer struct {
-	Name                    string               `json:"name"`
-	EndpointSlug            string               `json:"endpoint_slug"`
-	EndpointURL             string               `json:"endpoint_url,omitempty"`
-	Mode                    string               `json:"mode"`
-	BaseURL                 string               `json:"base_url,omitempty"`
-	HasAuthToken            bool                 `json:"has_auth_token"`
-	AuthHeaders             []OperatorAuthHeader `json:"auth_headers,omitempty"`
-	TimeoutSeconds          int                  `json:"timeout_seconds"`
-	Command                 string               `json:"command,omitempty"`
-	Args                    []string             `json:"args,omitempty"`
-	Env                     map[string]string    `json:"env,omitempty"`
-	Enabled                 bool                 `json:"enabled"`
-	AuthType                string               `json:"auth_type"`
-	ConnectionStatus        string               `json:"connection_status"`
-	AuthStatus              string               `json:"auth_status"`
-	ReauthNeeded            bool                 `json:"reauth_needed"`
-	LastCheckedAt           *time.Time           `json:"last_checked_at,omitempty"`
-	LastCheckOK             bool                 `json:"last_check_ok"`
-	LastErrorSummary        *string              `json:"last_error_summary,omitempty"`
-	ActionRequired          *string              `json:"action_required,omitempty"`
-	OAuthProviderID         string               `json:"oauth_provider_id,omitempty"`
-	OAuthProviderLabel      string               `json:"oauth_provider_label,omitempty"`
-	OAuthClientRegistration string               `json:"oauth_client_registration,omitempty"`
-	OAuthClientID           string               `json:"oauth_client_id,omitempty"`
-	OAuthAuthorizeURL       string               `json:"oauth_authorize_url,omitempty"`
-	OAuthTokenURL           string               `json:"oauth_token_url,omitempty"`
-	OAuthScopes             string               `json:"oauth_scopes,omitempty"`
-	HasOAuthClientSecret    bool                 `json:"has_oauth_client_secret,omitempty"`
+	Name             string               `json:"name"`
+	EndpointSlug     string               `json:"endpoint_slug"`
+	EndpointURL      string               `json:"endpoint_url,omitempty"`
+	Mode             string               `json:"mode"`
+	BaseURL          string               `json:"base_url,omitempty"`
+	HasAuthToken     bool                 `json:"has_auth_token"`
+	AuthHeaders      []OperatorAuthHeader `json:"auth_headers,omitempty"`
+	TimeoutSeconds   int                  `json:"timeout_seconds"`
+	Command          string               `json:"command,omitempty"`
+	Args             []string             `json:"args,omitempty"`
+	Env              map[string]string    `json:"env,omitempty"`
+	Enabled          bool                 `json:"enabled"`
+	AuthType         string               `json:"auth_type"`
+	ConnectionStatus string               `json:"connection_status"`
+	AuthStatus       string               `json:"auth_status"`
+	ReauthNeeded     bool                 `json:"reauth_needed"`
+	LastCheckedAt    *time.Time           `json:"last_checked_at,omitempty"`
+	LastCheckOK      bool                 `json:"last_check_ok"`
+	LastErrorSummary *string              `json:"last_error_summary,omitempty"`
+	ActionRequired   *string              `json:"action_required,omitempty"`
+	// CredentialError is set when the server's stored credentials can't be
+	// decrypted (no encryption key, or the wrong one). Its credential
+	// fields are then blank, and only deleting and re-creating the server, or
+	// restoring the key, recovers it.
+	CredentialError         string `json:"credential_error,omitempty"`
+	OAuthProviderID         string `json:"oauth_provider_id,omitempty"`
+	OAuthProviderLabel      string `json:"oauth_provider_label,omitempty"`
+	OAuthClientRegistration string `json:"oauth_client_registration,omitempty"`
+	OAuthClientID           string `json:"oauth_client_id,omitempty"`
+	OAuthAuthorizeURL       string `json:"oauth_authorize_url,omitempty"`
+	OAuthTokenURL           string `json:"oauth_token_url,omitempty"`
+	OAuthScopes             string `json:"oauth_scopes,omitempty"`
+	HasOAuthClientSecret    bool   `json:"has_oauth_client_secret,omitempty"`
 	// OAuthGrantedScopes is what the authorization server actually issued
 	// on the most recent token exchange (read from oauth_credentials.scope).
 	// Distinct from OAuthScopes, which is what we *request* in the next
@@ -4280,7 +4285,12 @@ func (s *ServerOperatorService) Upsert(ctx context.Context, name string, req Ope
 	// Load any existing row so we can preserve secrets the caller chose not
 	// to re-send. None of them are echoed back by the operator API, so an
 	// empty value means "keep the stored one".
-	existing, _ := s.repo.GetServerAny(ctx, serverName)
+	// A server whose credentials can't be decrypted is refused here, by the
+	// real error, rather than treated as new and saved over its stored values.
+	existing, err := s.repo.GetServerAny(ctx, serverName)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return OperatorServer{}, fmt.Errorf("%w; restore the encryption key, or delete the server and create it again", err)
+	}
 	endpointSlug := existing.EndpointSlug
 	if endpointSlug == "" {
 		endpointSlug = mcp.EndpointSlug(serverName)
@@ -4367,8 +4377,10 @@ func (s *ServerOperatorService) Upsert(ctx context.Context, name string, req Ope
 	if hostMoved && s.oauthRepo != nil {
 		// The stored OAuth access/refresh tokens were issued for the old
 		// host; they would otherwise be sent to the new one. Reconnecting
-		// gets tokens for the new host.
-		if _, err := s.oauthRepo.GetCredential(ctx, serverName); err == nil {
+		// gets tokens for the new host. Only a missing credential skips the
+		// cleanup: tokens that can't be decrypted (no key, or the wrong one)
+		// are still the old host's, and deleting needs no key.
+		if _, err := s.oauthRepo.GetCredential(ctx, serverName); !errors.Is(err, sql.ErrNoRows) {
 			if err := s.oauthRepo.DeleteCredential(ctx, serverName); err != nil {
 				return OperatorServer{}, fmt.Errorf("remove OAuth credential for the old host: %w", err)
 			}
@@ -5299,7 +5311,7 @@ func toOperatorServer(upstream mcp.Upstream) OperatorServer {
 	if endpointSlug == "" {
 		endpointSlug = mcp.EndpointSlug(upstream.Name)
 	}
-	return OperatorServer{Name: upstream.Name, EndpointSlug: endpointSlug, Mode: string(upstream.Mode), BaseURL: upstream.BaseURL, HasAuthToken: strings.TrimSpace(upstream.AuthToken) != "", AuthHeaders: toOperatorAuthHeaders(upstream.AuthHeaders), TimeoutSeconds: int(upstream.Timeout / time.Second), Command: upstream.Command, Args: append([]string(nil), upstream.Args...), Env: redactEnv(upstream.Env), Enabled: upstream.Enabled, AuthType: string(upstream.Status.AuthType), ConnectionStatus: string(upstream.Status.ConnectionStatus), AuthStatus: string(upstream.Status.AuthStatus), ReauthNeeded: upstream.Status.ReauthNeeded, LastCheckedAt: upstream.Status.LastCheckedAt, LastCheckOK: upstream.Status.LastCheckOK, LastErrorSummary: upstream.Status.LastErrorSummary, ActionRequired: upstream.Status.ActionRequired, OAuthProviderID: upstream.OAuthProviderID, OAuthProviderLabel: upstream.OAuthProviderLabel, OAuthClientRegistration: string(upstream.OAuthClientRegistration), OAuthClientID: upstream.OAuthClientID, OAuthAuthorizeURL: upstream.OAuthAuthorizeURL, OAuthTokenURL: upstream.OAuthTokenURL, OAuthScopes: upstream.OAuthScopes, HasOAuthClientSecret: strings.TrimSpace(upstream.OAuthClientSecret) != ""}
+	return OperatorServer{Name: upstream.Name, EndpointSlug: endpointSlug, Mode: string(upstream.Mode), BaseURL: upstream.BaseURL, HasAuthToken: strings.TrimSpace(upstream.AuthToken) != "", AuthHeaders: toOperatorAuthHeaders(upstream.AuthHeaders), TimeoutSeconds: int(upstream.Timeout / time.Second), Command: upstream.Command, Args: append([]string(nil), upstream.Args...), Env: redactEnv(upstream.Env), Enabled: upstream.Enabled, AuthType: string(upstream.Status.AuthType), ConnectionStatus: string(upstream.Status.ConnectionStatus), AuthStatus: string(upstream.Status.AuthStatus), ReauthNeeded: upstream.Status.ReauthNeeded, LastCheckedAt: upstream.Status.LastCheckedAt, LastCheckOK: upstream.Status.LastCheckOK, LastErrorSummary: upstream.Status.LastErrorSummary, ActionRequired: upstream.Status.ActionRequired, OAuthProviderID: upstream.OAuthProviderID, OAuthProviderLabel: upstream.OAuthProviderLabel, OAuthClientRegistration: string(upstream.OAuthClientRegistration), OAuthClientID: upstream.OAuthClientID, OAuthAuthorizeURL: upstream.OAuthAuthorizeURL, OAuthTokenURL: upstream.OAuthTokenURL, OAuthScopes: upstream.OAuthScopes, HasOAuthClientSecret: strings.TrimSpace(upstream.OAuthClientSecret) != "", CredentialError: upstream.CredentialError}
 }
 
 func validateUpstream(upstream mcp.Upstream) error {
