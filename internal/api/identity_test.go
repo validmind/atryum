@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/validmind/atryum/internal/auth"
+	"github.com/validmind/atryum/internal/invocation"
 	"github.com/validmind/atryum/internal/store"
 	_ "modernc.org/sqlite"
 )
@@ -856,5 +857,55 @@ func TestAliasChecksEveryBindingOfAClaudeManagedAgent(t *testing.T) {
 	}
 	if rec, err := r.agents.GetByAgentID(context.Background(), claudeID); err != sql.ErrNoRows {
 		t.Fatalf("%s should be nobody's alias, got %s (victim %s), err=%v", claudeID, rec.ID, victim, err)
+	}
+}
+
+// TestNoAuthAgentIDHeaderHint covers the header form of the no-auth agent
+// hint. An MCP gateway between the agent and Atryum forwards headers but not
+// the query string, so X-Atryum-Agent-Id stands in for ?agent_id=. The query
+// parameter still wins when both arrive, and the header is ignored once an
+// auth validator is installed (the token decides then).
+func TestNoAuthAgentIDHeaderHint(t *testing.T) {
+	agent := store.AgentRecord{ID: "agent-cuid-hdr", AgentIDs: `["treasury"]`}
+	rules := &stubRulesRepo{rules: []store.Rule{
+		{ID: "auto-rule", Action: invocation.RuleActionAutoApprove, ServerPatterns: []string{"amp"}, ToolPatterns: []string{"Read"}, AgentCUIDs: []string{agent.ID}, Enabled: true, Order: 0},
+	}}
+	agents := &stubAgentsRepo{records: []store.AgentRecord{agent}}
+	h := NewHandler(&stubService{}, stubServerService{}, nil, rules, agents, nil, nil, nil, nil, nil)
+	handler := h.Routes()
+
+	do := func(path, header string) AgentRulesResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if header != "" {
+			req.Header.Set(noAuthAgentIDHeader, header)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s header=%q: expected 200, got %d body=%s", path, header, w.Code, w.Body.String())
+		}
+		return decode[AgentRulesResponse](t, w)
+	}
+
+	if got := do("/api/v1/agent/rules?source=amp&tool=Read", "treasury").AgentID; got != "treasury" {
+		t.Fatalf("header hint should identify the agent, got %q", got)
+	}
+	if got := do("/api/v1/agent/rules?source=amp&tool=Read&agent_id=treasury", "someone-else").AgentID; got != "treasury" {
+		t.Fatalf("query hint should win over the header, got %q", got)
+	}
+	if got := do("/api/v1/agent/rules?source=amp&tool=Read", "not valid!").AgentID; got == "not valid!" {
+		t.Fatalf("header hint should be normalised like the query hint, got %q", got)
+	}
+
+	// With a validator installed the header is not consulted at all.
+	rig := newAuthTestRig(t)
+	h.SetAuthValidator(rig.v)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agent/rules?source=amp&tool=Read", nil)
+	req.Header.Set(noAuthAgentIDHeader, "treasury")
+	w := httptest.NewRecorder()
+	h.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("header hint must not bypass auth: expected 401, got %d body=%s", w.Code, w.Body.String())
 	}
 }

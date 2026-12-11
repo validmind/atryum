@@ -1405,12 +1405,21 @@ func (h *Handler) placeRequest(r *http.Request) (id string, err error) {
 	return h.requestTenant(r)
 }
 
+// noAuthAgentIDHeader carries the no-auth agent hint when a query parameter
+// cannot. An MCP gateway in front of Atryum (Kuadrant's broker, for one)
+// routes on host and path and drops the query string, but forwards headers.
+const noAuthAgentIDHeader = "X-Atryum-Agent-Id"
+
 func (h *Handler) noAuthAgentIDHint(next http.Handler) http.Handler {
 	if h.authValidator != nil || h.requireAgentIdentity {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The query parameter wins; the header is the fallback.
 		agentID := normalizeNoAuthAgentID(r.URL.Query().Get("agent_id"))
+		if agentID == "" {
+			agentID = normalizeNoAuthAgentID(r.Header.Get(noAuthAgentIDHeader))
+		}
 		if agentID == "" {
 			next.ServeHTTP(w, r)
 			return
