@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In no-auth mode the agent identity hint is also read from an
+  `X-Atryum-Agent-Id` request header, for callers behind an MCP gateway that
+  routes on host and path and drops the query string. `?agent_id=` wins when
+  both arrive; the header is normalised the same way and is ignored once
+  inbound auth is configured.
 - Stored upstream credentials can be encrypted at rest. Set
   `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`) to a 32-byte base64 or
   hex key and auth tokens, env and header values, OAuth client secrets, and
