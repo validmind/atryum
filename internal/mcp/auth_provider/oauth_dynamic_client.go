@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 // OAuthDynamicClientProvider implements RFC 7591 Dynamic Client Registration.
@@ -41,11 +43,14 @@ func (p OAuthDynamicClientProvider) Prepare(_ context.Context, upstream mcp.Upst
 func (p OAuthDynamicClientProvider) BuildConnectRequest(ctx context.Context, upstream mcp.Upstream, redirectURI string, state string) (ConnectRequest, error) {
 	metadata, err := DiscoverAuthorizationServer(ctx, upstream.BaseURL)
 	if err != nil || strings.TrimSpace(metadata.RegistrationEndpoint) == "" {
+		if refused := (*netguard.RefusedError)(nil); errors.As(err, &refused) {
+			return ConnectRequest{}, fmt.Errorf("dynamic client registration is not advertised by this server: %w", err)
+		}
 		return ConnectRequest{}, fmt.Errorf("dynamic client registration is not advertised by this server")
 	}
 
 	debugf("dcr starting registration_endpoint=%s redirect_uri=%s scopes=%q", metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
-	registered, err := registerOAuthClient(ctx, metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
+	registered, err := registerOAuthClient(ctx, netguard.HostOf(upstream.BaseURL), metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
 	if err != nil {
 		debugf("dcr registration failed err=%v", err)
 		return ConnectRequest{}, fmt.Errorf("dynamic client registration failed: %w", err)
@@ -132,7 +137,10 @@ type dynamicClientRegistrationResponse struct {
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
 }
 
-func registerOAuthClient(ctx context.Context, registrationEndpoint string, redirectURI string, scopes string) (dynamicClientRegistrationResponse, error) {
+// registerOAuthClient posts to a registration endpoint taken from the
+// server's metadata, so it may only reach trustedHost (the registered
+// upstream's host) or a public address.
+func registerOAuthClient(ctx context.Context, trustedHost string, registrationEndpoint string, redirectURI string, scopes string) (dynamicClientRegistrationResponse, error) {
 	body := map[string]any{
 		"client_name":                "Atryum",
 		"redirect_uris":              []string{redirectURI},
@@ -154,7 +162,7 @@ func registerOAuthClient(ctx context.Context, registrationEndpoint string, redir
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := netguard.Client(trustedHost, 15*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return dynamicClientRegistrationResponse{}, err

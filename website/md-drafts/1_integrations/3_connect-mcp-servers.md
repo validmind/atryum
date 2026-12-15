@@ -99,6 +99,17 @@ Use HTTP mode when the upstream MCP server requires OAuth. Atryum holds the upst
 For agent setup, refer to [Connect agents](2_connect-agents.md#connect-other-coding-agents).
 :::
 
+### Where Atryum connects during OAuth
+
+To find the authorization server, register a client and get tokens, Atryum follows the URLs that the MCP server publishes. It trusts the host in the **Base URL** you entered, on any port, even when it's an internal address. Every other host must resolve to a public address:
+
+- Atryum doesn't connect to a URL on another host that resolves to a loopback, private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local, shared (`100.64.0.0/10`), multicast or unspecified address.
+- Atryum never connects to the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`), even as the server's own host.
+- During discovery, client registration and token requests, Atryum doesn't follow redirects. Calls to the MCP server follow redirects only within the server's own host.
+- These requests connect directly, not through an HTTP proxy.
+
+When **Connect** fails for this reason, the error names the refused host and address. If your authorization server runs on an internal host other than the MCP server's, put both on the same host name.
+
 
 ### Use manual OAuth registration
 

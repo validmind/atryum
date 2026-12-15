@@ -22,6 +22,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Security
+
+- OAuth discovery for an HTTP upstream no longer reaches internal addresses
+  that the upstream chose. An upstream could list an internal URL as its
+  authorization server, protected-resource metadata, registration endpoint
+  or token endpoint, and Atryum fetched it when the server was saved and on
+  **Connect** (blind SSRF). Now the registered upstream's host (by name, any
+  port) is trusted whatever it resolves to; any other host must resolve to a
+  public address. Loopback, private, link-local, unique-local, shared
+  (`100.64.0.0/10`), multicast and unspecified addresses are refused, and the
+  cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  always, even as the upstream's own host. The address is checked when the
+  connection is made, so DNS rebinding can't get around it. Discovery,
+  client registration and token exchange and refresh don't follow redirects,
+  and connect directly rather than through an HTTP proxy. Calls to the
+  upstream follow redirects only within its own host. **Connect** names the
+  refused host in its error. An authorization server on another internal
+  host than the upstream's is now refused, including a token URL set by hand.
+
 ### Fixed
 
 - With `[otel] enabled = true`, health and readiness probes (`GET /healthz`, and

@@ -3,14 +3,17 @@ package authprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 // OAuthMetadataProvider is the discovery-driven dispatcher. It runs RFC 9728
@@ -50,8 +53,10 @@ func (OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream m
 	// If Prepare didn't resolve a strategy (often because discovery failed at
 	// save time), re-discover now and try again. This is the on-demand path
 	// hit when a user clicks Connect on a freshly-added server.
+	var discoveryErr error
 	if strings.TrimSpace(upstream.OAuthProviderID) == "" || upstream.OAuthProviderID == "oauth_metadata" {
-		metadata, _ := DiscoverAuthorizationServer(ctx, upstream.BaseURL)
+		var metadata AuthorizationServerMetadata
+		metadata, discoveryErr = DiscoverAuthorizationServer(ctx, upstream.BaseURL)
 		upstream.OAuthAuthorizeURL = firstNonEmpty(upstream.OAuthAuthorizeURL, metadata.AuthorizationEndpoint)
 		upstream.OAuthTokenURL = firstNonEmpty(upstream.OAuthTokenURL, metadata.TokenEndpoint)
 		if strings.TrimSpace(upstream.OAuthScopes) == "" && len(metadata.ScopesSupported) > 0 {
@@ -61,6 +66,11 @@ func (OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream m
 	}
 	provider, err := strategyProvider(upstream)
 	if err != nil {
+		// Say so when discovery found nothing because it refused an address
+		// the server pointed it at.
+		if refused := (*netguard.RefusedError)(nil); errors.As(discoveryErr, &refused) {
+			return ConnectRequest{}, fmt.Errorf("could not determine an OAuth strategy for this server: %w", discoveryErr)
+		}
 		return ConnectRequest{}, fmt.Errorf("could not determine an OAuth strategy for this server: discovery did not return usable authorization endpoints — confirm the server publishes RFC 9728 protected-resource metadata or supply an authorize URL / client id manually")
 	}
 	cr, err := provider.BuildConnectRequest(ctx, upstream, redirectURI, state)
@@ -128,13 +138,20 @@ type protectedResourceMetadata struct {
 // directly. Returns the first metadata document with non-empty
 // authorize/token endpoints. Errors are non-fatal — callers should treat an
 // empty metadata struct as "discovery turned up nothing".
+//
+// Every URL past the base URL comes from the server's own answers, so all of
+// them are fetched with a netguard client: the registered host, or a public
+// address, and no redirects. When discovery finds nothing and a URL was
+// refused, the error is a *netguard.RefusedError saying which.
 func DiscoverAuthorizationServer(ctx context.Context, rawBaseURL string) (AuthorizationServerMetadata, error) {
 	base, err := url.Parse(strings.TrimSpace(rawBaseURL))
 	if err != nil || base.Host == "" {
 		return AuthorizationServerMetadata{}, fmt.Errorf("invalid base url")
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := netguard.Client(base.Hostname(), 10*time.Second)
+	refusals := &firstRefusal{base: client.Transport}
+	client.Transport = refusals
 
 	// Per RFC 9728 §3.1 the protected-resource metadata for a resource with
 	// a path component lives at the *path-inserted* URL
@@ -196,7 +213,38 @@ func DiscoverAuthorizationServer(ctx context.Context, rawBaseURL string) (Author
 		}
 	}
 	debugf("discovery failed base=%s candidates_tried=%d", base.String(), len(issuers))
+	if refused := refusals.get(); refused != nil {
+		return AuthorizationServerMetadata{}, fmt.Errorf("oauth metadata discovery failed: %w", refused)
+	}
 	return AuthorizationServerMetadata{}, fmt.Errorf("oauth metadata discovery failed")
+}
+
+// firstRefusal remembers the first address the guard refused, so discovery
+// can tell the admin why it found nothing.
+type firstRefusal struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	err  *netguard.RefusedError
+}
+
+func (f *firstRefusal) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := f.base.RoundTrip(req)
+	var refused *netguard.RefusedError
+	if errors.As(err, &refused) {
+		debugf("discovery refused url=%s err=%v", req.URL.Redacted(), refused)
+		f.mu.Lock()
+		if f.err == nil {
+			f.err = refused
+		}
+		f.mu.Unlock()
+	}
+	return resp, err
+}
+
+func (f *firstRefusal) get() *netguard.RefusedError {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
 }
 
 // wellKnownPathInserted builds the RFC 8414 §3.1 / RFC 9728 §3.1 form for a

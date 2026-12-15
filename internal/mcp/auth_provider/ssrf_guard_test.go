@@ -1,0 +1,188 @@
+package authprovider
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/validmind/atryum/internal/mcp"
+)
+
+// The upstream the admin registers is an httptest server on 127.0.0.1. The
+// canary is another listener on the same machine, addressed as "localhost":
+// a different host by name, on a loopback address. Discovery may only reach
+// the registered host, so the canary must see no request at all.
+
+type canary struct {
+	server *httptest.Server
+	hits   atomic.Int64
+}
+
+func newCanary(t *testing.T) *canary {
+	t.Helper()
+	c := &canary{}
+	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.hits.Add(1)
+		t.Logf("canary hit: %s %s", r.Method, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"authorization_endpoint":"http://localhost/auth","token_endpoint":"http://localhost/token","registration_endpoint":"http://localhost/register","authorization_servers":["http://localhost/"],"client_id":"x","access_token":"x"}`))
+	}))
+	t.Cleanup(c.server.Close)
+	return c
+}
+
+// url addresses the canary by name ("localhost"), not by the registered IP.
+func (c *canary) url(path string) string {
+	return strings.Replace(c.server.URL, "127.0.0.1", "localhost", 1) + path
+}
+
+func assertNoHits(t *testing.T, c *canary) {
+	t.Helper()
+	if n := c.hits.Load(); n != 0 {
+		t.Fatalf("canary on another internal host got %d request(s), want 0", n)
+	}
+}
+
+func assertRefused(t *testing.T, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("want an error saying the address was refused, got %v", err)
+	}
+}
+
+func upstreamAdvertising(t *testing.T, authorizationServer string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"resource":"x","authorization_servers":["` + authorizationServer + `"]}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestDiscoveryRefusesAuthorizationServerOnAnotherInternalHost(t *testing.T) {
+	c := newCanary(t)
+	upstream := upstreamAdvertising(t, c.url("/ssrf-canary"))
+
+	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
+	assertNoHits(t, c)
+	assertRefused(t, err)
+
+	// What the admin sees when they click Connect.
+	_, err = OAuthMetadataProvider{}.BuildConnectRequest(context.Background(), mcp.Upstream{Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL}, "http://atryum.test/cb", "state")
+	assertNoHits(t, c)
+	assertRefused(t, err)
+}
+
+func TestDiscoveryRefusesResourceMetadataChallengeOnAnotherInternalHost(t *testing.T) {
+	c := newCanary(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+c.url("/prm")+`"`)
+		w.WriteHeader(401)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+
+	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL+"/mcp")
+	assertNoHits(t, c)
+	assertRefused(t, err)
+}
+
+func TestDiscoveryRefusesCloudMetadataAddress(t *testing.T) {
+	upstream := upstreamAdvertising(t, "http://169.254.169.254/latest/meta-data")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	_, err := DiscoverAuthorizationServer(ctx, upstream.URL)
+	assertRefused(t, err)
+	if !strings.Contains(err.Error(), "cloud metadata") {
+		t.Fatalf("want the metadata address named in the error, got %v", err)
+	}
+}
+
+func TestDiscoveryDoesNotFollowRedirects(t *testing.T) {
+	c := newCanary(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, c.url(r.URL.Path), http.StatusFound)
+	})
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+
+	_, _ = DiscoverAuthorizationServer(context.Background(), upstream.URL+"/mcp")
+	assertNoHits(t, c)
+}
+
+func TestDynamicClientRegistrationRefusesAnotherInternalHost(t *testing.T) {
+	c := newCanary(t)
+	var upstream *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"authorization_endpoint":"` + upstream.URL + `/auth","token_endpoint":"` + upstream.URL + `/token","registration_endpoint":"` + c.url("/register") + `"}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	upstream = httptest.NewServer(mux)
+	defer upstream.Close()
+
+	_, err := OAuthDynamicClientProvider{}.BuildConnectRequest(context.Background(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: upstream.URL + "/auth", OAuthTokenURL: upstream.URL + "/token",
+	}, "http://atryum.test/cb", "state")
+	assertNoHits(t, c)
+	assertRefused(t, err)
+}
+
+func TestTokenExchangeRefusesTokenEndpointOnAnotherInternalHost(t *testing.T) {
+	c := newCanary(t)
+	upstream := upstreamAdvertising(t, "")
+
+	_, err := OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: upstream.URL + "/auth", OAuthTokenURL: c.url("/token"), OAuthClientID: "client",
+	}, "code", "http://atryum.test/cb", ConnectSession{CodeVerifier: "verifier"})
+	assertNoHits(t, c)
+	assertRefused(t, err)
+}
+
+// No regression: the registered host is trusted even on loopback, on any
+// port. The authorization server here is another listener on 127.0.0.1.
+func TestDiscoveryReachesTheRegisteredHostOnAnotherPort(t *testing.T) {
+	var issuer *httptest.Server
+	issuerMux := http.NewServeMux()
+	issuerMux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"authorization_endpoint":"` + issuer.URL + `/auth","token_endpoint":"` + issuer.URL + `/token","registration_endpoint":"` + issuer.URL + `/register"}`))
+	})
+	issuerMux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"client_id":"registered","token_endpoint_auth_method":"none"}`))
+	})
+	issuer = httptest.NewServer(issuerMux)
+	defer issuer.Close()
+	upstream := upstreamAdvertising(t, issuer.URL)
+
+	metadata, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
+	if err != nil {
+		t.Fatalf("DiscoverAuthorizationServer: %v", err)
+	}
+	if metadata.TokenEndpoint != issuer.URL+"/token" {
+		t.Fatalf("token endpoint = %q", metadata.TokenEndpoint)
+	}
+	cr, err := OAuthDynamicClientProvider{}.BuildConnectRequest(context.Background(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: issuer.URL + "/auth", OAuthTokenURL: issuer.URL + "/token",
+	}, "http://atryum.test/cb", "state")
+	if err != nil || !strings.Contains(cr.URL, "client_id=registered") {
+		t.Fatalf("registration on the registered host failed: url=%q err=%v", cr.URL, err)
+	}
+}
