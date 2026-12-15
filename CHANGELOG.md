@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `[otel] enabled = true`, health and readiness probes (`GET /healthz`, and
+  `GET /readyz` where an embedding program mounts it) no longer create a trace
+  per request. Probes are still answered as before; a trace list now shows only
+  invocations, judge calls and operator API activity.
 - A `Submit` call left `received` because the process deciding it died before
   the decision committed is decided by a retry with its idempotency key, 5
   seconds or more after it was saved, instead of answering `received` forever.
