@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Security
+
+- Only an admin can connect a Claude Managed Agent to an Atryum agent.
+  Before, any signed-in member could create an agent with
+  `claude_managed_agents` and, if the remote agent wasn't connected yet,
+  Atryum wrote its ownership metadata to it with the org's Anthropic key and
+  answered its tool calls under the member's charter. A non-admin now gets
+  403 on `POST /api/v1/agents` with `claude_managed_agents`. Where an
+  embedding program's authorizer lets members edit agents, a member's
+  `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
+  one that omits the field, or sends back the agent's current Claude Managed
+  Agents, still works and leaves them as they are, with no call to Anthropic.
+
 ### Fixed
 
 - With `[otel] enabled = true`, health and readiness probes (`GET /healthz`, and
