@@ -617,10 +617,11 @@ func runServer(args []string, o options) error {
 	}
 
 	// Wrap the router so every request opens a root span (no-op when otel is
-	// disabled). Invocation and judge spans nest under it via request context.
+	// disabled), except health probes. Invocation and judge spans nest under it
+	// via request context.
 	srv := &http.Server{
 		Addr:              cfg.Server.ListenAddr,
-		Handler:           otelhttp.NewHandler(handler.Routes(), "atryum.http"),
+		Handler:           tracedHandler(handler.Routes()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -643,6 +644,16 @@ func runServer(args []string, o options) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	return nil
+}
+
+// tracedHandler opens a root span per request, except for health probes:
+// Kubernetes hits them every few seconds, and a trace per hit buries the
+// invocations, judge calls and operator activity in the trace backend.
+// /readyz is not an atryum route; Agent Authority mounts it via WithRoutes.
+func tracedHandler(h http.Handler) http.Handler {
+	return otelhttp.NewHandler(h, "atryum.http", otelhttp.WithFilter(func(r *http.Request) bool {
+		return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
+	}))
 }
 
 // planStatusPollOrigins lists the hosts this Atryum API answers on, for the
