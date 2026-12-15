@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Connect** (blind SSRF). Now the registered upstream's host (by name, any
   port) is trusted whatever it resolves to; any other host must resolve to a
   public address. Loopback, private, link-local, unique-local, shared
-  (`100.64.0.0/10`), multicast and unspecified addresses are refused, and the
-  cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
+  refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
+  and the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
   always, even as the upstream's own host. The address is checked when the
   connection is made, so DNS rebinding can't get around it. Discovery,
   client registration and token exchange and refresh don't follow redirects,

@@ -163,3 +163,54 @@ func TestSameHostRedirects(t *testing.T) {
 		t.Fatal("another host: want an error")
 	}
 }
+
+// Addresses that embed an IPv4 address (NAT64, 6to4) are judged by the
+// embedded address, and a few more reserved IPv4/IPv6 ranges are refused.
+func TestRefusalOfEmbeddedAndReservedRanges(t *testing.T) {
+	cases := []struct {
+		ip      string
+		refused bool
+	}{
+		{"64:ff9b::a9fe:a9fe", true},  // NAT64 of 169.254.169.254
+		{"64:ff9b::a00:1", true},      // NAT64 of 10.0.0.1
+		{"64:ff9b:1::a00:1", true},    // local-use NAT64 of 10.0.0.1
+		{"2002:a00:1::1", true},       // 6to4 of 10.0.0.1
+		{"2002:a9fe:a9fe::1", true},   // 6to4 of 169.254.169.254
+		{"198.18.0.1", true},          // benchmarking
+		{"240.0.0.1", true},           // reserved
+		{"192.0.0.8", true},           // IETF protocol assignments
+		{"fec0::1", true},             // site-local
+		{"64:ff9b::5db8:d822", false}, // NAT64 of 93.184.216.34 (public)
+		{"2002:5db8:d822::1", false},  // 6to4 of 93.184.216.34 (public)
+	}
+	for _, c := range cases {
+		reason := refusal(net.ParseIP(c.ip), false)
+		if (reason != "") != c.refused {
+			t.Errorf("refusal(%s) = %q, want refused=%t", c.ip, reason, c.refused)
+		}
+	}
+	if reason := refusal(net.ParseIP("64:ff9b::a9fe:a9fe"), true); !strings.HasPrefix(reason, "cloud metadata address") {
+		t.Errorf("NAT64 metadata on the trusted host: got %q, want cloud metadata address", reason)
+	}
+}
+
+// A real dial error isn't hidden by a later refusal of another address.
+func TestDialErrorIsNotHiddenByALaterRefusal(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close() // nothing listens: the dial fails with connection refused
+	withFakeNet(t, map[string]string{}, map[string]string{"93.184.216.34:" + port: "127.0.0.1:" + port})
+	prev := lookupIPAddr
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("10.0.0.1")}}, nil
+	}
+	defer func() { lookupIPAddr = prev }()
+
+	_, err = Client("mcp.example.net", 5*time.Second).Get("http://mixed.example.com:" + port + "/")
+	if err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("want the real dial error named, got %v", err)
+	}
+}

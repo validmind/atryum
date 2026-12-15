@@ -110,29 +110,80 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 			ips = append(ips, a.IP)
 		}
 	}
-	var lastErr error = &net.AddrError{Err: "no addresses", Addr: host}
+	// A real dial error names the cause better than a refusal of another
+	// address the name resolved to, so it wins.
+	var dialErr, refusedErr error
 	for _, ip := range ips {
 		if reason := refusal(ip, trusted); reason != "" {
-			lastErr = &RefusedError{Host: host, IP: ip.String(), Reason: reason}
+			if refusedErr == nil {
+				refusedErr = &RefusedError{Host: host, IP: ip.String(), Reason: reason}
+			}
 			continue
 		}
 		conn, err := dialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return conn, nil
 		}
-		lastErr = err
+		if dialErr == nil {
+			dialErr = err
+		}
 	}
-	return nil, lastErr
+	if dialErr != nil {
+		return nil, dialErr
+	}
+	if refusedErr != nil {
+		return nil, refusedErr
+	}
+	return nil, &net.AddrError{Err: "no addresses", Addr: host}
 }
 
 var (
 	metadataIPs = []net.IP{net.ParseIP("169.254.169.254"), net.ParseIP("fd00:ec2::254")}
-	cgnat       = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
-	thisNetwork = &net.IPNet{IP: net.IPv4(0, 0, 0, 0), Mask: net.CIDRMask(8, 32)}
+	cgnat       = mustCIDR("100.64.0.0/10")
+	thisNetwork = mustCIDR("0.0.0.0/8")
+	reserved    = []*net.IPNet{
+		mustCIDR("192.0.0.0/24"),  // IETF protocol assignments
+		mustCIDR("198.18.0.0/15"), // benchmarking
+		mustCIDR("240.0.0.0/4"),   // reserved (and broadcast)
+		mustCIDR("fec0::/10"),     // deprecated site-local
+	}
+	// Prefixes whose addresses carry an IPv4 address, and where it sits.
+	nat64      = mustCIDR("64:ff9b::/96")
+	nat64Local = mustCIDR("64:ff9b:1::/48")
+	sixToFour  = mustCIDR("2002::/16")
 )
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+// embeddedIPv4 returns the IPv4 address a NAT64 or 6to4 address carries, or
+// nil. A NAT64 gateway or 6to4 relay would deliver to that IPv4 address.
+func embeddedIPv4(ip net.IP) net.IP {
+	if ip.To4() != nil || len(ip) != net.IPv6len {
+		return nil
+	}
+	switch {
+	case nat64.Contains(ip), nat64Local.Contains(ip):
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	case sixToFour.Contains(ip):
+		return net.IPv4(ip[2], ip[3], ip[4], ip[5])
+	}
+	return nil
+}
 
 // refusal says why ip may not be dialed, or "" when it may.
 func refusal(ip net.IP, trusted bool) string {
+	if v4 := embeddedIPv4(ip); v4 != nil {
+		if reason := refusal(v4, trusted); reason != "" {
+			return reason + " (embedded in " + ip.String() + ")"
+		}
+		return ""
+	}
 	for _, m := range metadataIPs {
 		if ip.Equal(m) {
 			return "cloud metadata address"
@@ -154,6 +205,11 @@ func refusal(ip net.IP, trusted bool) string {
 		return "multicast or broadcast address"
 	case cgnat.Contains(ip):
 		return "shared address space (100.64.0.0/10)"
+	}
+	for _, n := range reserved {
+		if n.Contains(ip) {
+			return "reserved address"
+		}
 	}
 	return ""
 }
