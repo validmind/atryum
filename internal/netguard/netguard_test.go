@@ -290,18 +290,18 @@ func TestClientRefusesMetadataEvenAsAListedLoginHost(t *testing.T) {
 }
 
 func TestParseHosts(t *testing.T) {
-	got, err := ParseHosts(" SSO.internal.example-bank.com. ,idp.bücher.example\n10.4.0.12 [fd12::1],, ")
+	got, err := ParseHosts(" SSO.internal.example-bank.com. ,idp.bücher.example\n10.4.0.12 [fd12::1],, [::ffff:10.4.0.13]")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sso.internal.example-bank.com", "idp.xn--bcher-kva.example", "10.4.0.12", "fd12::1"}
+	want := []string{"sso.internal.example-bank.com", "idp.xn--bcher-kva.example", "10.4.0.12", "fd12::1", "10.4.0.13"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("ParseHosts = %q, want %q", got, want)
 	}
 	if got, err := ParseHosts("  "); err != nil || len(got) != 0 {
 		t.Errorf("empty: %q, %v", got, err)
 	}
-	for _, bad := range []string{"https://sso.internal.example-bank.com", "sso.internal.example-bank.com:8443", "sso.internal.example-bank.com/oauth", "*.internal.example-bank.com", "user@sso.internal.example-bank.com", "[fd12::1]:443", "sso.internal.example-bank.com?x"} {
+	for _, bad := range []string{"https://sso.internal.example-bank.com", "sso.internal.example-bank.com:8443", "sso.internal.example-bank.com/oauth", "*.internal.example-bank.com", "user@sso.internal.example-bank.com", "[fd12::1]:443", "sso.internal.example-bank.com?x", "[sso.internal.example-bank.com]", "[10.4.0.12]", "[fd12::1%eth0]"} {
 		if _, err := ParseHosts(bad); err == nil {
 			t.Errorf("ParseHosts(%q): want an error", bad)
 		}

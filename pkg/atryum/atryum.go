@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -235,7 +236,7 @@ func runServer(args []string, o options) error {
 	// login hosts besides each upstream's own (netguard).
 	netguard.SetTrustedLoginHosts(cfg.Server.TrustedLoginHosts)
 	if len(cfg.Server.TrustedLoginHosts) > 0 {
-		log.Printf("oauth: trusted login hosts: %s", strings.Join(cfg.Server.TrustedLoginHosts, ", "))
+		log.Printf("oauth: trusted login hosts: %s", strconv.Quote(strings.Join(cfg.Server.TrustedLoginHosts, ", ")))
 	}
 	backendClient, err := backendclient.NewClient(cfg.Backend)
 	if err != nil {

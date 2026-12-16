@@ -87,7 +87,14 @@ func ParseHosts(v string) ([]string, error) {
 	for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		h := e
 		if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
-			h = h[1 : len(h)-1] // an IPv6 address, bracketed as in a URL
+			// Only an IPv6 address may be bracketed, as in a URL.
+			inner := h[1 : len(h)-1]
+			ip := net.ParseIP(inner)
+			if ip == nil || !strings.Contains(inner, ":") {
+				return nil, fmt.Errorf("%q isn't a host name: only an IPv6 address goes in brackets", e)
+			}
+			hosts = append(hosts, ip.String())
+			continue
 		}
 		if ip := net.ParseIP(h); ip != nil {
 			hosts = append(hosts, ip.String())
