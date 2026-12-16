@@ -31,6 +31,13 @@ log_level = "info"
 # PgBouncer in transaction mode (it never delivers notifications); held calls
 # then re-read their row every 250 ms.
 # database_listen = false
+# Login (OAuth authorization server) hosts that OAuth discovery, client
+# registration and token requests may reach besides each MCP server's own
+# host, for an internal MCP server whose login server is on another internal
+# host. Bare host names or IP addresses: each is trusted by name, on any port,
+# whatever it resolves to, except the cloud metadata address. No scheme, port,
+# path or wildcard. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
+# trusted_login_hosts = ["sso.internal.example.com"]
 
 # PostgreSQL connection pool. Unset values take the defaults shown.
 # [server.database_pool]

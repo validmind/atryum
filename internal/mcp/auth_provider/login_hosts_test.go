@@ -1,0 +1,102 @@
+package authprovider
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
+)
+
+// Shortcut story 20357: an internal MCP server whose login server is on
+// another internal host. The upstream is registered on 127.0.0.1; its
+// authorization server is another listener addressed as "localhost": a
+// different host by name, on a loopback address. Listed in
+// trusted_login_hosts, it is reached for discovery, registration and the
+// token exchange; not listed, it is refused before any request.
+
+func loginServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var hits atomic.Int64
+	var srv *httptest.Server
+	base := func() string { return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"issuer":"` + base() + `","authorization_endpoint":"` + base() + `/auth","token_endpoint":"` + base() + `/token","registration_endpoint":"` + base() + `/register"}`))
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"client_id":"registered","token_endpoint_auth_method":"none"}`))
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"tok","token_type":"Bearer","expires_in":3600}`))
+	})
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); mux.ServeHTTP(w, r) }))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func listLoginHosts(t *testing.T, v string) {
+	t.Helper()
+	hosts, err := netguard.ParseHosts(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	netguard.SetTrustedLoginHosts(hosts)
+	t.Cleanup(func() { netguard.SetTrustedLoginHosts(nil) })
+}
+
+func TestDiscoveryReachesAListedLoginHost(t *testing.T) {
+	login, _ := loginServer(t)
+	loginURL := strings.Replace(login.URL, "127.0.0.1", "localhost", 1)
+	upstream := upstreamAdvertising(t, loginURL)
+	listLoginHosts(t, "LOCALHOST.")
+
+	metadata, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
+	if err != nil {
+		t.Fatalf("DiscoverAuthorizationServer: %v", err)
+	}
+	if metadata.TokenEndpoint != loginURL+"/token" {
+		t.Fatalf("token endpoint = %q", metadata.TokenEndpoint)
+	}
+	up := mcp.Upstream{Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: loginURL + "/auth", OAuthTokenURL: loginURL + "/token"}
+	cr, err := OAuthDynamicClientProvider{}.BuildConnectRequest(context.Background(), up, "http://atryum.test/cb", "state")
+	if err != nil || !strings.Contains(cr.URL, "client_id=registered") {
+		t.Fatalf("registration on the listed login host failed: url=%q err=%v", cr.URL, err)
+	}
+	up.OAuthClientID = "registered"
+	tok, err := OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), up, "code", "http://atryum.test/cb", ConnectSession{CodeVerifier: "verifier"})
+	if err != nil || tok.AccessToken != "tok" {
+		t.Fatalf("token exchange on the listed login host: %+v, %v", tok, err)
+	}
+}
+
+func TestDiscoveryRefusesAnUnlistedLoginHost(t *testing.T) {
+	login, hits := loginServer(t)
+	upstream := upstreamAdvertising(t, strings.Replace(login.URL, "127.0.0.1", "localhost", 1))
+	listLoginHosts(t, "sso.internal.example-bank.com")
+
+	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
+	assertRefused(t, err)
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("unlisted login host got %d request(s), want 0", n)
+	}
+}
+
+// Listing the metadata address doesn't make it reachable.
+func TestDiscoveryRefusesAListedMetadataAddress(t *testing.T) {
+	listLoginHosts(t, "169.254.169.254")
+	upstream := upstreamAdvertising(t, "http://169.254.169.254/latest/meta-data/")
+	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
+	assertRefused(t, err)
+	if err == nil || !strings.Contains(err.Error(), "cloud metadata address") {
+		t.Fatalf("want a metadata refusal, got %v", err)
+	}
+}

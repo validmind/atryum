@@ -34,6 +34,7 @@ import (
 	"github.com/validmind/atryum/internal/invocation/policy"
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/secrets"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/telemetry"
@@ -229,6 +230,12 @@ func runServer(args []string, o options) error {
 	}
 	if err := configureLogging(cfg.Server.LogLevel); err != nil {
 		return err
+	}
+	// OAuth discovery, registration and token requests also trust these
+	// login hosts besides each upstream's own (netguard).
+	netguard.SetTrustedLoginHosts(cfg.Server.TrustedLoginHosts)
+	if len(cfg.Server.TrustedLoginHosts) > 0 {
+		log.Printf("oauth: trusted login hosts: %s", strings.Join(cfg.Server.TrustedLoginHosts, ", "))
 	}
 	backendClient, err := backendclient.NewClient(cfg.Backend)
 	if err != nil {
