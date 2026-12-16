@@ -34,6 +34,8 @@ As such, we recommend you curate four tiers of rules:
 
 - Each rule can apply to specific agents, Model Context Protocol (MCP) servers, and tools. Leave a field empty or use `*` to match all agents, servers, or tools in that category.
 
+- Server and tool names match as written. An `Auto Deny` rule also matches other spellings of the same name — different case (`DELETE_FILE` for `delete_file`), full-width letters, or invisible characters — so an agent can't step around it by respelling the tool. A `Human Approval` rule matches those spellings too, unless an `Auto Deny` or `AI Evaluation` rule below it matches the name exactly. `Auto Approve` and `AI Evaluation` rules match only the exact name, so a respelled call is never approved by a rule written for another spelling.
+
 ### Harness-level tools
 
 Some tools are built into your coding agent's harness (for example, `read` and `write` in Cursor or Claude Code) rather than coming from MCP servers registered in Atryum.

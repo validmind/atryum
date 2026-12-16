@@ -9,9 +9,10 @@
 // rules are all judge rules that deferred also goes to a person: it matched,
 // so it never defers to the other level.
 //
-// Conditions compare text literally, so Evaluate also decides two cleaned-up
-// copies of every call and keeps the strictest answer: a deny rule on
-// "/etc/" then also holds against "//etc/passwd" and "/ETC/passwd". See
+// Conditions and tool and server names compare text literally, so Evaluate
+// also decides two cleaned-up copies of every call and keeps the strictest
+// answer: a deny rule on "/etc/" then also holds against "//etc/passwd" and
+// "/ETC/passwd", and one on the tool "delete_file" against "DELETE_FILE". See
 // normalize.go and Evaluate.
 //
 // # Rules on paths
@@ -91,7 +92,10 @@ type Cond struct {
 
 // Rule matches calls by tool and server, then conditions. Tool and Server are
 // "|"-separated globs in which "*" matches anything; an empty Server matches
-// every server. Never marks a rule written from a charter's "never" clause;
+// every server. Like conditions on args, they are written for the name as the
+// agent sent it, and Evaluate also tries them with both sides put through
+// Name (case, Unicode compatibility forms, invisible characters), so a deny
+// rule on "delete_file" also holds against "DELETE_FILE". Never marks a rule written from a charter's "never" clause;
 // the engine treats it like any other rule.
 type Rule struct {
 	ID     string `json:"id"`
@@ -154,9 +158,9 @@ var strictness = map[Action]int{ActionAllow: 1, ActionNotify: 2, ActionHuman: 3,
 // one that always errors.
 //
 // It decides the call three times (see normalize.go): as sent, with the
-// arguments and the rules' values cleaned up (case, spaces, %XX escapes,
-// invisible characters), and with paths cleaned too (detours, Windows
-// spellings). A later answer replaces the one so far only when it is
+// arguments, tool and server names and the rules' values and globs cleaned up
+// (case, spaces, %XX escapes, invisible characters), and with argument paths
+// cleaned too (detours, Windows spellings). A later answer replaces the one so far only when it is
 // stricter and comes from a different rule.
 //
 // The judge is asked at most once per rule. The cleaned passes reuse the real
@@ -200,7 +204,7 @@ func Evaluate(ctx context.Context, firm, agent []Rule, c Call, judge Judge) Resu
 	for _, paths := range []bool{false, true} {
 		res := evaluate(ctx, firm, agent, c, replay, newCleaner(paths))
 		if res.Rule != nil && res.Rule != best.Rule && strictness[res.Action] > strictness[best.Action] {
-			res.Basis += " (matched after cleaning up the arguments' case, spaces, escapes and path detours)"
+			res.Basis += " (matched after cleaning up the tool name's or arguments' case, spaces, escapes and path detours)"
 			if !wasAsked(res.Rule) {
 				// The judge never saw this rule: replay stood in for it, so
 				// there is no account to pass off as the judge's.
@@ -281,7 +285,7 @@ func firstMatch(ctx context.Context, rules []Rule, c Call, judge Judge, clean *c
 }
 
 func matches(r *Rule, c Call, clean *cleaner) bool {
-	if !glob(r.Tool, c.Tool) || (r.Server != "" && !glob(r.Server, c.Server)) {
+	if !nameMatches(r.Tool, c.Tool, clean) || (r.Server != "" && !nameMatches(r.Server, c.Server, clean)) {
 		return false
 	}
 	for _, cond := range r.When {
@@ -290,6 +294,19 @@ func matches(r *Rule, c Call, clean *cleaner) bool {
 		}
 	}
 	return true
+}
+
+// nameMatches reports whether a call's tool or server name matches a rule's
+// "|"-separated globs. With a cleaner, both the globs and the name are put
+// through Name first, so a rule on "delete_file" also matches "DELETE_FILE"
+// and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" in Evaluate's cleaned passes. The
+// first pass compares them as written, so, as for arguments, cleaning can
+// only make a decision stricter.
+func nameMatches(pattern, name string, clean *cleaner) bool {
+	if clean == nil {
+		return glob(pattern, name)
+	}
+	return glob(clean.name(pattern), clean.name(name))
 }
 
 // globs caches compiled patterns by their text, up to maxGlobs of them.

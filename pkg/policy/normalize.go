@@ -15,6 +15,10 @@ package policy
 // canonicalText, which also cleans paths. It keeps the strictest answer (see
 // Evaluate). Cleaning can only make a decision stricter, never more
 // permissive.
+//
+// The cleaned passes put a call's tool and server names, and the globs rules
+// match them with, through plainText too (see Name): a deny rule on
+// "delete_file" then also holds against "DELETE_FILE" or a full-width spelling.
 
 import (
 	"path"
@@ -65,6 +69,19 @@ func plainText(s string) string {
 	}
 	return s
 }
+
+// Name is the spelling of a tool or server name that rule matching compares
+// in Evaluate's cleaned passes: the same cleaning conditions on args get
+// (plainText: Unicode compatibility form, %XX escapes decoded, invisible
+// characters dropped, lower case, single spaces), without path cleaning, which
+// is for arguments. "DELETE_FILE" and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" are
+// both "delete_file".
+//
+// An embedder that matches tool names against rules of its own uses Name on
+// both the rule and the call, so its match agrees with Evaluate's. It is for
+// comparing only: the name sent upstream and the one recorded stay as the
+// agent sent them.
+func Name(s string) string { return plainText(s) }
 
 // unescape decodes every valid %XX escape in s and keeps the rest as it is,
 // the way lenient decoders do (url.PathUnescape gives up on the first bad one).
@@ -184,9 +201,23 @@ func windowsName(name string) string {
 type cleaner struct {
 	paths bool
 	done  map[string]string
+	names map[string]string
 }
 
-func newCleaner(paths bool) *cleaner { return &cleaner{paths: paths, done: map[string]string{}} }
+func newCleaner(paths bool) *cleaner {
+	return &cleaner{paths: paths, done: map[string]string{}, names: map[string]string{}}
+}
+
+// name is Name(s), remembered with the cleaned argument text: a name or glob
+// never holds a path, so it gets plainText in both passes.
+func (cl *cleaner) name(s string) string {
+	if t, ok := cl.names[s]; ok {
+		return t
+	}
+	t := Name(s)
+	cl.names[s] = t
+	return t
+}
 
 func (cl *cleaner) text(s string) string {
 	if t, ok := cl.done[s]; ok {

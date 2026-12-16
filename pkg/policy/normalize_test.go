@@ -410,3 +410,20 @@ func TestFileURLsNameThePath(t *testing.T) {
 		t.Errorf("a drive file URL: got %s, want deny", res.Action)
 	}
 }
+
+func TestName(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"delete_file", "delete_file"},
+		{"DELETE_FILE", "delete_file"},
+		{"Delete_File", "delete_file"},
+		{"ｄｅｌｅｔｅ＿ｆｉｌｅ", "delete_file"},
+		{"delete​_file", "delete_file"},
+		{"delete_*|rm", "delete_*|rm"},
+		{"mcp__fs/write", "mcp__fs/write"}, // no path cleaning
+		{"a/../b", "a/../b"},
+	} {
+		if got := Name(tc.in); got != tc.want {
+			t.Errorf("Name(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

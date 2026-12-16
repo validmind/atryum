@@ -22,6 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Security
+
+- Rules on a tool or server name now hold against other spellings of that
+  name. A deny rule on `delete_file` also denies `DELETE_FILE`, `Delete_File`
+  and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of the call reaching a later,
+  looser rule. Names are compared after Unicode compatibility normalization
+  (NFKC), case folding and dropping invisible characters, the same cleaning
+  `args.*` conditions already get. A respelled name never makes a decision
+  looser: in `pkg/policy`, `Evaluate` tries the cleaned names in its cleaned
+  passes and keeps the stricter answer; in Atryum's approval rules, only
+  `auto_deny` rules, and `human_approval` rules with no exactly matching
+  `auto_deny` or `ai_evaluation` rule after them, match a respelled name. The
+  upstream still receives, and the invocation record still shows, the name as
+  the agent sent it. New `policy.Name` gives embedders the same cleaning for
+  rules of their own.
+
 ### Fixed
 
 - With `[otel] enabled = true`, health and readiness probes (`GET /healthz`, and

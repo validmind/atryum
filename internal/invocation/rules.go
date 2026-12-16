@@ -1,6 +1,10 @@
 package invocation
 
-import "context"
+import (
+	"context"
+
+	rulespkg "github.com/validmind/atryum/pkg/policy"
+)
 
 // Rule actions.
 const (
@@ -39,24 +43,58 @@ type rulesStore interface {
 // rule matches and the caller should fall back to the global policy.
 //
 // The agentCUID is the Atryum-local agent record CUID used by ai_evaluation rules.
+//
+// Patterns are written for the names as sent, and a rule also matches a
+// different spelling of its server and tool names (case, full-width forms,
+// invisible characters; see policy.Name), so an auto_deny rule on
+// "delete_file" holds against "DELETE_FILE". Such a spelling match never makes
+// the decision looser than the exact matches alone would: it is kept only for
+// an auto_deny rule, or a human_approval rule with no auto_deny or
+// ai_evaluation rule matching exactly after it. An auto_approve or
+// ai_evaluation rule matches only the names as sent.
 func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []ApprovalRule {
-	var matched []ApprovalRule
+	var (
+		matched []ApprovalRule
+		exact   []bool
+	)
 	for _, r := range rules {
 		if !r.Enabled {
-			continue
-		}
-		if !matchPatterns(r.ServerPatterns, server) {
-			continue
-		}
-		if !matchPatterns(r.ToolPatterns, tool) {
 			continue
 		}
 		if !matchAgentCUIDs(r.AgentCUIDs, agentCUID) {
 			continue
 		}
-		matched = append(matched, r)
+		if matchPatterns(r.ServerPatterns, server) && matchPatterns(r.ToolPatterns, tool) {
+			matched, exact = append(matched, r), append(exact, true)
+			continue
+		}
+		if (r.Action == RuleActionAutoDeny || r.Action == RuleActionHumanApproval) &&
+			matchNames(r.ServerPatterns, server) && matchNames(r.ToolPatterns, tool) {
+			matched, exact = append(matched, r), append(exact, false)
+		}
 	}
-	return matched
+	// A human_approval rule matched only by spelling stands in for whatever
+	// the exact matches after it would decide, so it stays only when none of
+	// them could decide never.
+	out := matched[:0:0]
+	for i, r := range matched {
+		if !exact[i] && r.Action == RuleActionHumanApproval && laterCouldDeny(matched[i+1:], exact[i+1:]) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// laterCouldDeny reports whether an exactly matching rule in rules can decide
+// never: an auto_deny rule, or an ai_evaluation rule whose model can.
+func laterCouldDeny(rules []ApprovalRule, exact []bool) bool {
+	for i, r := range rules {
+		if exact[i] && (r.Action == RuleActionAutoDeny || r.Action == RuleActionAIEvaluation) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchAgentCUIDs returns true when cuids is empty (match all) or contains agentCUID.
@@ -80,6 +118,21 @@ func matchPatterns(patterns []string, value string) bool {
 	}
 	for _, p := range patterns {
 		if p == "*" || p == value {
+			return true
+		}
+	}
+	return false
+}
+
+// matchNames is matchPatterns with patterns and value both put through
+// policy.Name, so different spellings of one name compare equal.
+func matchNames(patterns []string, value string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	v := rulespkg.Name(value)
+	for _, p := range patterns {
+		if p == "*" || rulespkg.Name(p) == v {
 			return true
 		}
 	}
