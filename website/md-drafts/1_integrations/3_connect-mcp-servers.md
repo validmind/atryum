@@ -67,6 +67,19 @@ Use HTTP mode with a **Bearer Token** when the upstream server accepts a static 
 For agent setup, refer to [Connect agents](2_connect-agents.md#connect-other-coding-agents).
 :::
 
+## What reaches the upstream server
+
+Only tool calls and a few housekeeping messages reach the upstream server. Atryum answers `initialize` and `tools/list` itself, and every `tools/call` goes through your rules before Atryum forwards it with the server's credentials.
+
+| Message from the agent | What Atryum does |
+| --- | --- |
+| `tools/call` | Evaluates it against your rules, then forwards it if allowed. |
+| `ping`, `notifications/cancelled`, `notifications/progress`, `notifications/roots/list_changed` | Forwards it. These read no upstream data and run nothing. |
+| `resources/*`, `prompts/*`, `completion/complete`, `logging/setLevel`, `tasks/*`, or any other request | Returns JSON-RPC error `-32601` (method not found) without contacting the upstream. |
+| Any other notification, or a response to a server request | Accepts it (`202`) and drops it. |
+
+Resources and prompts can return upstream content that no rule has reviewed, so Atryum doesn't proxy them. Atryum's `initialize` result offers only tools, so MCP clients don't request resources or prompts through it.
+
 ## Add OAuth-protected MCP servers
 
 Use HTTP mode when the upstream MCP server requires OAuth. Atryum holds the upstream token and forwards credentialed calls — your coding agent connects only to Atryum's MCP proxy.
