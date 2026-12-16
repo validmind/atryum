@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A value with CR or LF in it can't start a log line of its own. Agent- and
+  upstream-controlled values (tool names, arguments, session ids, upstream
+  replies) already reached the log through slog's text handler, which quotes
+  them, once `atryum run` had loaded its config; logging is now set up that
+  way right after the flags are parsed, so errors from loading the config
+  (which carry its path) are quoted too and print in the same
+  `time=... level=... msg=...` format as the rest of the log. Tests pin one
+  line per record.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
