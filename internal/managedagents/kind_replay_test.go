@@ -2,6 +2,7 @@ package managedagents
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/validmind/atryum/internal/invocation"
@@ -168,5 +169,84 @@ func TestKindFlippedReplayRealGateway(t *testing.T) {
 	}
 	if n := kindEvents(a); n != 1 {
 		t.Errorf("kind events = %d, want 1", n)
+	}
+}
+
+// failingAudit is an audit store whose reads fail, as with a database outage.
+type failingAudit struct {
+	*fakeAudit
+	getErr, listErr error
+}
+
+func (a *failingAudit) GetByIdempotencyKey(ctx context.Context, agentID, key string) (invocation.Invocation, error) {
+	if a.getErr != nil {
+		return invocation.Invocation{}, a.getErr
+	}
+	return a.fakeAudit.GetByIdempotencyKey(ctx, agentID, key)
+}
+
+func (a *failingAudit) ListEvents(ctx context.Context, id string, f invocation.EventListFilter) ([]invocation.Event, int, error) {
+	if a.listErr != nil {
+		return nil, 0, a.listErr
+	}
+	return a.fakeAudit.ListEvents(ctx, id, f)
+}
+
+// When the recorded kind can't be read, the tool use is held (not submitted,
+// no kind recorded) instead of passing as "no kind recorded", so a flipped
+// replay can't slip through a transient read failure.
+func TestToolUseHeldWhenRecordedKindUnreadable(t *testing.T) {
+	outage := errors.New("database unavailable")
+	for name, a := range map[string]*failingAudit{
+		"get":  {getErr: outage},
+		"list": {listErr: outage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			a.fakeAudit = newFakeAudit()
+			key := "evt_1"
+			if err := a.fakeAudit.Create(ctx, invocation.Invocation{InvocationID: "inv_recovered", IdempotencyKey: &key, Tool: "deploy", Status: invocation.StatusApproved}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.fakeAudit.CreateEvent(ctx, invocation.Event{InvocationID: "inv_recovered", EventType: toolUseKindEvent, Payload: mustJSON(map[string]any{"event_id": "evt_1", "is_custom": false})}); err != nil {
+				t.Fatal(err)
+			}
+			g := newFakeGateway()
+			w := newTestWatcher(g, &fakeClient{}, a)
+
+			if w.handleToolUse(ctx, toolUseEvent("evt_1", evtAgentCustomToolUse, "deploy", nil)) {
+				t.Fatal("tool use handled although its recorded kind couldn't be read")
+			}
+			if n := g.submitCount(); n != 0 {
+				t.Fatalf("submits = %d, want 0", n)
+			}
+			if n := kindEvents(a.fakeAudit); n != 1 {
+				t.Fatalf("kind events = %d, want 1 (the original)", n)
+			}
+			if _, cached := w.cachedCustomToolUse("evt_1"); cached {
+				t.Fatal("kind cached from a failed read")
+			}
+		})
+	}
+}
+
+// Without an audit store there is no recorded kind; tool uses still work.
+func TestToolUseWithoutAuditStore(t *testing.T) {
+	g := newFakeGateway()
+	g.statusByID["evt_1"] = invocation.StatusApproved
+	c := &fakeClient{}
+	w := newTestWatcher(g, c, nil)
+	ctx := context.Background()
+
+	if !w.handleToolUse(ctx, toolUseEvent("evt_1", evtAgentCustomToolUse, "deploy", nil)) {
+		t.Fatal("tool use rejected without an audit store")
+	}
+	if w.handleToolUse(ctx, toolUseEvent("evt_1", evtAgentToolUse, "deploy", nil)) {
+		t.Fatal("kind-flipped replay accepted without an audit store")
+	}
+	// handleEvent's session audit needs a store; drive the approval directly.
+	w.handleRequiresAction(ctx, []string{"evt_1"})
+	if got := sentTypes(c); len(got) != 1 || got[0] != "user.custom_tool_result" {
+		t.Fatalf("replies = %v, want one user.custom_tool_result", got)
 	}
 }
