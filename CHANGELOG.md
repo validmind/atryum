@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
+- The admin UI's dependencies are patched. `react-router-dom` moves to 7.18
+  (open redirect and ReDoS advisories in 6.x), `axios` to 1.22, and the
+  build tooling (`vite` 6.4.6, `vitest` 4.1.12) and other transitive packages
+  to fixed versions. `npm audit --omit=dev` in `ui/` reports no high or
+  critical issues, and a new CI workflow fails a pull request that changes
+  `ui/package.json` or `ui/package-lock.json` if it does.
 
 ### Fixed
 
