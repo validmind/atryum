@@ -33,6 +33,7 @@ Before connecting Atryum to Claude Managed Agents, make sure you have:
 - [x] At least one tool on the Agent definition configured with the `always_ask` permission. Tools set to `always_allow` run immediately in the hosted agent; Atryum can record those calls after the fact, but it cannot stop them before execution.
 - [x] Atryum running with a writable database. ([Quickstart](../1_quickstart.md))
 - [x] An Atryum agent record to link to the Claude Managed Agent. ([Connect agents](2_connect-agents.md#tag-invocations-to-agent-records))
+- [x] The admin role in Atryum. Only an admin can link a Claude Managed Agent to an Atryum agent, unlink it, or change which ones are linked.
 
 ## Enable Claude Managed Agents in Atryum
 
@@ -90,7 +91,7 @@ Before connecting Atryum to Claude Managed Agents, make sure you have:
     :::
     Each Claude-managed agent can only be linked to one Atryum agent record at a time (within the same Atryum instance).
 
-    Check **Force connect if Claude metadata says another Atryum instance owns it** only when you intentionally want the Atryum agent you are configuring to take over a Claude Managed Agent that already has Atryum ownership metadata. Only an admin can force connect. Atryum refuses to connect a Claude Managed Agent whose ID another agent already lists under **Agent IDs**. Remove it from that agent first, or force connect, which also removes it from that agent's **Agent IDs**.
+    Check **Force connect if Claude metadata says another Atryum instance owns it** only when you intentionally want the Atryum agent you are configuring to take over a Claude Managed Agent that already has Atryum ownership metadata. Atryum refuses to connect a Claude Managed Agent whose ID another agent already lists under **Agent IDs**. Remove it from that agent first, or force connect, which also removes it from that agent's **Agent IDs**.
     :::
 
 4. Click **Save** to write Atryum ownership metadata to the Claude Managed Agent.
