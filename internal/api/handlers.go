@@ -200,6 +200,9 @@ type Handler struct {
 	operatorToken         string
 	authValidator         *auth.Validator
 	apiKeyAuth            auth.APIKeyConfig
+	// Request body limits (see SetRequestBodyLimits); zero is the default.
+	maxRequestBody    int64
+	maxAPIRequestBody int64
 
 	// Identity model (see SetIdentityStores / SetAuthz). keyResolver
 	// authenticates atr_ API keys on the agent runtime routes; authorizer
@@ -1279,26 +1282,30 @@ func (h *Handler) Routes() http.Handler {
 		mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 		mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 		mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-		mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
+		mux.Handle("/api/v1/external/sessions", limitBody(h.apiRequestBodyLimit(), h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
 		for _, register := range h.extraRoutes {
 			register(mux)
 		}
-		return mux
+		return limitBody(h.requestBodyLimit(), mux)
 	}
 	operatorAuthMW := auth.OperatorMiddleware(h.authValidator, h.apiKeyAuth, auth.MiddlewareOptions{SkipVerify: h.authDebugSkip, DebugLogIdentity: h.debug, OperatorToken: h.operatorToken}, h.userProvisioner)
+	// small: the operator and agent-management API takes small JSON bodies.
+	small := func(next http.Handler) http.Handler {
+		return limitBody(h.apiRequestBodyLimit(), next)
+	}
 	// operator: authenticated + admin role (the historical operator API).
 	operator := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(auth.RequireAdmin(fn))
+		return small(operatorAuthMW(auth.RequireAdmin(fn)))
 	}
 	// member: authenticated, any role; the handler authorizes per resource.
 	member := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(fn)
+		return small(operatorAuthMW(fn))
 	}
 	mux.HandleFunc("/mcp", h.mcpRootNotFound)
 	mux.Handle("/mcp/", mcpHandler)
 	mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 	mux.HandleFunc("/api/v1/auth/config", h.authConfig)
-	mux.HandleFunc("/api/v1/auth/operator-token", h.operatorTokenSession)
+	mux.Handle("/api/v1/auth/operator-token", limitBody(operatorTokenBodyLimit, http.HandlerFunc(h.operatorTokenSession)))
 	mux.Handle("/api/v1/review/invocations", operator(h.reviewInvocations))
 	mux.Handle("/api/v1/review/invocations/stream", operator(h.reviewInvocationStream))
 	mux.Handle("/api/v1/review/invocations/", operator(h.reviewInvocationDetail))
@@ -1325,12 +1332,12 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("/api/v1/managed-agents/sessions/", operator(h.operatorManagedAgentSessionDetail))
 	mux.Handle("/api/v1/managed-agents/sessions", operator(h.operatorManagedAgentSessions))
 	agentRulesHandler := h.agentRuntimeHandler(http.HandlerFunc(h.agentRules))
-	mux.Handle("/api/v1/agent/rules", agentRulesHandler)
+	mux.Handle("/api/v1/agent/rules", small(agentRulesHandler))
 	mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 	mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-	mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
-	mux.Handle("/api/v1/external/plans", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans)))
-	mux.Handle("/api/v1/external/plans/", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail)))
+	mux.Handle("/api/v1/external/sessions", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
+	mux.Handle("/api/v1/external/plans", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans))))
+	mux.Handle("/api/v1/external/plans/", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail))))
 	mux.Handle("/api/v1/plans", operator(h.reviewPlans))
 	mux.Handle("/api/v1/plans/stream", operator(h.reviewPlanStream))
 	mux.Handle("/api/v1/plans/", operator(h.reviewPlanDetail))
@@ -1347,7 +1354,8 @@ func (h *Handler) Routes() http.Handler {
 	for _, register := range h.authenticatedRoutes {
 		register(mux, operatorAuthMW)
 	}
-	return mux
+	// The ceiling covers every route, an embedder's included.
+	return limitBody(h.requestBodyLimit(), mux)
 }
 
 // RequireAgentIdentity makes every agent route reject a request without a
@@ -1503,7 +1511,8 @@ func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token string `json:"token"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		// The route limits the body to operatorTokenBodyLimit.
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -1942,6 +1951,10 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	started := time.Now()
 	var req mcp.Envelope
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isBodyTooLarge(err) {
+			writeBodyTooLarge(w, r, h.requestBodyLimit())
+			return
+		}
 		h.writeRPCError(w, nil, -32700, "parse error")
 		return
 	}

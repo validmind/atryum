@@ -532,6 +532,7 @@ func runServer(args []string, o options) error {
 		log.Printf("inbound auth disabled (no [[auth]] section configured)")
 	}
 	handler.SetAPIKeyAuth(cfg.APIKey)
+	handler.SetRequestBodyLimits(cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
 	if cfg.APIKey.Enabled() {
 		log.Printf("api key auth enabled for /invocations/{agent_id} and /agent_ids")
 	} else {

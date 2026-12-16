@@ -200,6 +200,8 @@ atryum_instance = ""                      # stable metadata identity; defaults t
 database_path   = "./atryum.db"   # or set database_url for Postgres
 database_url    = ""              # postgres://, postgresql://, sqlite://, file:, or a SQLite path
 log_level       = "info"
+max_request_body_bytes     = 10485760 # 10 MiB: every route; the agent routes' limit
+max_api_request_body_bytes = 1048576  # 1 MiB: operator, review and agent-management API
 
 [defaults]
 request_timeout_seconds = 30
@@ -237,6 +239,13 @@ After first-run bootstrap, edit MCP servers through the UI/API; TOML `[[upstream
 `server.database_url` selects the storage provider by URL scheme. `postgres://` and `postgresql://` use PostgreSQL via pgx stdlib; `sqlite://`, `file:`, an empty URL, or a bare path use SQLite. Normal tests do not require PostgreSQL; run the optional store integration test with `ATRYUM_POSTGRES_TESTS=1 go test ./internal/store`.
 
 **Encrypting stored credentials.** Upstream credentials (auth tokens, env and header values, OAuth client secrets, and OAuth access and refresh tokens) are stored in plain text unless you set an encryption key. Generate one with `openssl rand -base64 32` and set it as `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`, which the variable overrides); Atryum then encrypts those values with AES-256-GCM before they reach the database, on SQLite and PostgreSQL alike. The key is optional, so a first start needs no setup, and Atryum logs a warning while it is unset. Existing plain-text values keep working and are encrypted the next time they are saved (re-save a server, or reconnect OAuth). Keep the key with your secrets. Without it (or with the wrong one), the affected servers are still listed, flagged with a `credential_error` and shown in the UI, but they can't be used, tested or edited, and Atryum never sends a garbled credential upstream. To recover, restore the key, or delete the server and create it again. A server whose only encrypted secret is its OAuth token isn't flagged: it shows as needing a reconnect, and reconnecting recovers it without the key. Once credentials are encrypted, don't roll back to a build without this feature: it can't read the encrypted values and fails to list servers. Changing the key is not supported yet; to move to a new key, re-enter the credentials.
+
+**Request body limits.** Atryum refuses a request body over its limit with `413 Request Entity Too Large` before reading it into memory: a declared `Content-Length` over the limit is refused without reading the body, and a chunked body is cut off one byte past it. On `/mcp/{server}` the 413 carries a JSON-RPC error (`code` -32600, `id` null); elsewhere it is the usual `{"error":{"message":...}}`. There are two limits, both in bytes:
+
+- `[server] max_request_body_bytes` (default 10 MiB, `ATRYUM_MAX_REQUEST_BODY_BYTES`) is the ceiling for every route, including routes an embedding program adds. It is also the limit of the agent routes, `/mcp/{server}`, `POST /api/v1/invocations` and `POST`/`PATCH /api/v1/external/invocations`, because their bodies carry a tool call's arguments or, on the hook path's `PATCH`, its result. Raise it if your agents send or record larger tool payloads.
+- `[server] max_api_request_body_bytes` (default 1 MiB, `ATRYUM_MAX_API_REQUEST_BODY_BYTES`) is the limit of the operator and review API (`/api/v1/review/...`, `/servers`, `/rules`, `/agents`, `/settings`, `/plans`, and the rest) and of the agent routes that take small documents: `/api/v1/external/plans`, `/api/v1/external/sessions` and `/api/v1/agent/rules`. It can't exceed the ceiling.
+
+The operator-token sign-in (`POST /api/v1/auth/operator-token`) takes at most 4 KiB. A value of 0 or less keeps the default.
 
 When `backend.base_url` is empty, the ValidMind backend connection check is skipped for local standalone runs. When it is set, startup fails if credentials are missing or `GET /api/atryum/unstable/connection` is rejected. Environment variables override TOML: `VM_BASE_URL`, `VM_MACHINE_KEY`, `VM_MACHINE_SECRET`, and `VM_CONNECTION_TIMEOUT_SECONDS`.
 
