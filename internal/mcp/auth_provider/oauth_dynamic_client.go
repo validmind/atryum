@@ -165,7 +165,8 @@ func registerOAuthClient(ctx context.Context, trustedHost string, registrationEn
 	client := netguard.Client(trustedHost, 15*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return dynamicClientRegistrationResponse{}, err
+		debugf("dcr registration transport error err=%v", err)
+		return dynamicClientRegistrationResponse{}, netguard.TransportError(err, "the registration endpoint")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {

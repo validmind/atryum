@@ -322,3 +322,15 @@ func TestClientTrustsARegisteredIDNHost(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestTransportErrorKeepsRefusalsAndHidesTheRest(t *testing.T) {
+	refused := &url.Error{Op: "Post", URL: "http://internal.test/token", Err: &RefusedError{Host: "internal.test", IP: "10.0.0.5", Reason: "private"}}
+	if got := TransportError(refused, "the token endpoint"); got != error(refused) {
+		t.Fatalf("refusal must pass through, got %v", got)
+	}
+	broken := &url.Error{Op: "Post", URL: "http://127.0.0.1:6379/token", Err: errors.New(`malformed HTTP status code "SECRET"`)}
+	got := TransportError(broken, "the token endpoint")
+	if got.Error() != "could not reach the token endpoint" {
+		t.Fatalf("want a fixed message, got %v", got)
+	}
+}

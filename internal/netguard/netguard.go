@@ -40,6 +40,20 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host, trusted login hosts and public addresses are reached", e.Host, e.IP, e.Reason)
 }
 
+// TransportError is what a caller of a guarded client returns when Do fails.
+// A refusal passes through as is: it names only the host and address the
+// guard checked. Any other transport error is replaced with "could not reach
+// <what>", because Go's transport quotes part of a reply that isn't HTTP in
+// its error text, and the endpoint may be an internal port on the registered
+// host. Log the original error before calling this.
+func TransportError(err error, what string) error {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return err
+	}
+	return fmt.Errorf("could not reach %s", what)
+}
+
 // Seams for tests: resolve names and dial the checked IP.
 var (
 	lookupIPAddr = net.DefaultResolver.LookupIPAddr

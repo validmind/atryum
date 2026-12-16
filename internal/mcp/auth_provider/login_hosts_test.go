@@ -2,6 +2,7 @@ package authprovider
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,5 +99,37 @@ func TestDiscoveryRefusesAListedMetadataAddress(t *testing.T) {
 	assertRefused(t, err)
 	if err == nil || !strings.Contains(err.Error(), "cloud metadata address") {
 		t.Fatalf("want a metadata refusal, got %v", err)
+	}
+}
+
+// A listed login host is still behind TransportError: a token endpoint there
+// that answers something other than HTTP shows only "could not reach", never
+// the reply's text.
+func TestTokenExchangeOnAListedLoginHostHidesTransportErrors(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("-ERR SECRET-REDIS-REPLY\r\n"))
+			_ = c.Close()
+		}
+	}()
+	tokenURL := "http://localhost:" + strings.TrimPrefix(ln.Addr().String(), "127.0.0.1:") + "/token"
+	upstream := upstreamAdvertising(t, "")
+	listLoginHosts(t, "localhost")
+
+	_, err = OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: upstream.URL + "/auth", OAuthTokenURL: tokenURL, OAuthClientID: "client",
+	}, "code", "http://atryum.test/cb", ConnectSession{CodeVerifier: "verifier"})
+	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "could not reach the token endpoint") {
+		t.Fatalf("want only \"could not reach the token endpoint\", got %v", err)
 	}
 }

@@ -63,8 +63,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an internal address of the registered host could otherwise be read back
   through the **Connect** error (up to 400 bytes). Errors now show the HTTP
   status and, when the reply is OAuth JSON, its `error` code (such as
-  `invalid_grant`); `error_description` and other text are left out. Set
-  `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+  `invalid_grant`); `error_description` and other text are left out. When
+  the endpoint can't be reached or answers with something that isn't HTTP,
+  the error says only that it couldn't reach the registration or token
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+- Only an admin can connect a Claude Managed Agent to an Atryum agent.
+  Before, any signed-in member could create an agent with
+  `claude_managed_agents` and, if the remote agent wasn't connected yet,
+  Atryum wrote its ownership metadata to it with the org's Anthropic key and
+  answered its tool calls under the member's charter. A non-admin now gets
+  403 on `POST /api/v1/agents` with `claude_managed_agents`. Where an
+  embedding program's authorizer lets members edit agents, a member's
+  `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
+  one that omits the field, or sends back the agent's current Claude Managed
+  Agents, still works and leaves them as they are, with no call to Anthropic.
 
 ### Fixed
 
