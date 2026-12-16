@@ -642,6 +642,23 @@ func (c *Client) oauthHTTPClient(upstream Upstream) *http.Client {
 	return netguard.Client(netguard.HostOf(upstream.BaseURL), oauthTokenRequestTimeout)
 }
 
+var oauthErrorCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// OAuthErrorCode returns the OAuth "error" code from a JSON error reply when
+// it is a well-formed code (lowercase letters and underscores, at most 64),
+// else "". It is the only part of a remote OAuth reply that errors shown to
+// the admin may carry: anything more would let an upstream that points
+// Atryum at an internal URL read that URL's answer back.
+func OAuthErrorCode(body []byte) string {
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil || !oauthErrorCodePattern.MatchString(payload.Error) {
+		return ""
+	}
+	return payload.Error
+}
+
 func parseOAuthTokenResponse(statusCode int, bodyBytes []byte, operation string) (OAuthToken, error) {
 	var payload struct {
 		AccessToken      string `json:"access_token"`
@@ -650,26 +667,20 @@ func parseOAuthTokenResponse(statusCode int, bodyBytes []byte, operation string)
 		Scope            string `json:"scope"`
 		ExpiresIn        int    `json:"expires_in"`
 		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
 	}
 	_ = json.Unmarshal(bodyBytes, &payload)
 	if statusCode >= http.StatusBadRequest || payload.Error != "" || payload.AccessToken == "" {
-		// Surface as much of the AS response as we can; the bare status is
-		// useless for diagnosing why an OAuth token request failed.
-		snippet := strings.TrimSpace(string(bodyBytes))
-		if len(snippet) > 400 {
-			snippet = snippet[:400] + "…"
+		// The token URL may be an internal address on the registered host,
+		// so the reply is not echoed back to the admin: only the status and
+		// a well-formed OAuth error code (RFC 6749 §5.2). The full reply is in
+		// the debug log (ATRYUM_MCP_DEBUG).
+		if code := OAuthErrorCode(bodyBytes); code != "" {
+			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, code)
 		}
-		switch {
-		case payload.Error != "" && payload.ErrorDescription != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s — %s", operation, statusCode, payload.Error, payload.ErrorDescription)
-		case payload.Error != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, payload.Error)
-		case snippet != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, snippet)
-		default:
+		if len(bytes.TrimSpace(bodyBytes)) == 0 {
 			return OAuthToken{}, fmt.Errorf("%s failed with status %d (empty body)", operation, statusCode)
 		}
+		return OAuthToken{}, fmt.Errorf("%s failed (status %d) without a usable access token or OAuth error code", operation, statusCode)
 	}
 	var expiresAt *time.Time
 	if payload.ExpiresIn > 0 {

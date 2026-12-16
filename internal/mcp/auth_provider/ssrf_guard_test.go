@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 // The upstream the admin registers is an httptest server on 127.0.0.1. The
@@ -184,5 +185,91 @@ func TestDiscoveryReachesTheRegisteredHostOnAnotherPort(t *testing.T) {
 	}, "http://atryum.test/cb", "state")
 	if err != nil || !strings.Contains(cr.URL, "client_id=registered") {
 		t.Fatalf("registration on the registered host failed: url=%q err=%v", cr.URL, err)
+	}
+}
+
+// SON-ATR-01: a registration endpoint must not be a read primitive. One on an
+// internal host other than the registered one is refused before any request.
+func TestDynamicClientRegistrationRefusesMetadataAndPrivateEndpoints(t *testing.T) {
+	for _, endpoint := range []string{"http://169.254.169.254/latest/meta-data/iam", "http://10.0.0.1/register"} {
+		var upstream *httptest.Server
+		mux := http.NewServeMux()
+		mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"authorization_endpoint":"` + upstream.URL + `/auth","token_endpoint":"` + upstream.URL + `/token","registration_endpoint":"` + endpoint + `"}`))
+		})
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+		upstream = httptest.NewServer(mux)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := OAuthDynamicClientProvider{}.BuildConnectRequest(ctx, mcp.Upstream{
+			Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+			OAuthAuthorizeURL: upstream.URL + "/auth", OAuthTokenURL: upstream.URL + "/token",
+		}, "http://atryum.test/cb", "state")
+		cancel()
+		upstream.Close()
+		assertRefused(t, err)
+	}
+}
+
+const secretBody = "AKIA-SECRET-FROM-INTERNAL-SERVICE"
+
+// SON-ATR-01: even on the registered host (trusted), what a registration or
+// token endpoint answers must not be copied into the error the admin sees.
+func TestRegistrationErrorDoesNotReflectTheResponseBody(t *testing.T) {
+	var upstream *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"authorization_endpoint":"` + upstream.URL + `/auth","token_endpoint":"` + upstream.URL + `/token","registration_endpoint":"` + upstream.URL + `/register"}`))
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_client_metadata","error_description":"` + secretBody + `","leak":"` + secretBody + `"}`))
+	})
+	mux.HandleFunc("/register-text", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(secretBody))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	upstream = httptest.NewServer(mux)
+	defer upstream.Close()
+
+	_, err := OAuthDynamicClientProvider{}.BuildConnectRequest(context.Background(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
+		OAuthAuthorizeURL: upstream.URL + "/auth", OAuthTokenURL: upstream.URL + "/token",
+	}, "http://atryum.test/cb", "state")
+	if err == nil || strings.Contains(err.Error(), secretBody) {
+		t.Fatalf("registration error must not carry the response body, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "invalid_client_metadata") {
+		t.Fatalf("want status and OAuth error code kept, got %v", err)
+	}
+
+	_, err = registerOAuthClient(context.Background(), netguard.HostOf(upstream.URL), upstream.URL+"/register-text", "http://atryum.test/cb", "")
+	if err == nil || strings.Contains(err.Error(), secretBody) {
+		t.Fatalf("plain-text body must not reach the error, got %v", err)
+	}
+}
+
+func TestTokenErrorDoesNotReflectTheResponseBody(t *testing.T) {
+	for _, body := range []string{
+		secretBody,
+		`{"error":"invalid_grant","error_description":"` + secretBody + `"}`,
+		`{"error":"` + secretBody + `"}`,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(body))
+		}))
+		up := mcp.Upstream{Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: server.URL, OAuthTokenURL: server.URL + "/token", OAuthClientID: "client"}
+		_, err := OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), up, "code", "http://atryum.test/cb", ConnectSession{CodeVerifier: "v"})
+		if err == nil || strings.Contains(err.Error(), secretBody) {
+			t.Fatalf("token exchange error must not carry the response body %q, got %v", body, err)
+		}
+		_, err = mcp.NewHTTPClient().RefreshOAuthToken(context.Background(), up, "refresh")
+		if err == nil || strings.Contains(err.Error(), secretBody) {
+			t.Fatalf("token refresh error must not carry the response body %q, got %v", body, err)
+		}
+		server.Close()
 	}
 }

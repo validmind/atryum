@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upstream follow redirects only within its own host. **Connect** names the
   refused host in its error. An authorization server on another internal
   host than the upstream's is now refused, including a token URL set by hand.
+- Errors from OAuth client registration and token exchange or refresh no
+  longer carry the remote server's reply. A registration or token endpoint on
+  an internal address of the registered host could otherwise be read back
+  through the **Connect** error (up to 400 bytes). Errors now show the HTTP
+  status and, when the reply is OAuth JSON, its `error` code (such as
+  `invalid_grant`); `error_description` and other text are left out. Set
+  `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
 
 ### Fixed
 

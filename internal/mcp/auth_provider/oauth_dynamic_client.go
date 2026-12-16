@@ -169,19 +169,20 @@ func registerOAuthClient(ctx context.Context, trustedHost string, registrationEn
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		snippet := strings.TrimSpace(string(bodyBytes))
-		if len(snippet) > 400 {
-			snippet = snippet[:400] + "…"
+		// Only the status and a well-formed OAuth error code reach the
+		// admin: the endpoint may be an internal address on the registered
+		// host, and echoing its reply would make this a read primitive.
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		debugf("dcr registration error status=%d body=%q", resp.StatusCode, bodyBytes)
+		if code := mcp.OAuthErrorCode(bodyBytes); code != "" {
+			return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d: %s", resp.StatusCode, code)
 		}
-		if snippet == "" {
-			return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d", resp.StatusCode)
-		}
-		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d: %s", resp.StatusCode, snippet)
+		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d", resp.StatusCode)
 	}
 	var payload dynamicClientRegistrationResponse
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return dynamicClientRegistrationResponse{}, err
+		debugf("dcr registration reply not json status=%d err=%v", resp.StatusCode, err)
+		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d with a reply that isn't OAuth JSON", resp.StatusCode)
 	}
 	if strings.TrimSpace(payload.ClientID) == "" {
 		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned no client_id")
