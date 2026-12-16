@@ -49,10 +49,12 @@ type rulesStore interface {
 // invisible characters; see policy.Name), so an auto_deny rule on
 // "delete_file" holds against "DELETE_FILE". Such a spelling match never makes
 // the decision looser than the exact matches alone would: it is kept only for
-// an auto_deny rule, or a human_approval rule with no auto_deny rule matching
-// exactly after it. An auto_approve or ai_evaluation rule matches only the
-// names as sent.
-func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []ApprovalRule {
+// an auto_deny rule, or a human_approval rule unless what would decide without
+// it denies. That is the next exact match after it when it is an auto_deny
+// rule, or, with no exact match after it, the caller's fallback when
+// fallbackDenies (nil for a fallback that never denies) reports that it would
+// deny. An auto_approve or ai_evaluation rule matches only the names as sent.
+func matchRules(rules []ApprovalRule, server, tool, agentCUID string, fallbackDenies func() bool) []ApprovalRule {
 	var (
 		matched []ApprovalRule
 		exact   []bool
@@ -73,13 +75,13 @@ func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []Approval
 			matched, exact = append(matched, r), append(exact, false)
 		}
 	}
-	// A human_approval rule matched only by spelling stands in for whatever
-	// the exact matches after it would decide, so it stays only when none of
-	// them is an auto_deny. A later ai_evaluation rule could deny too, but it
-	// could as well approve: a person deciding is the safer of the two.
+	// A human_approval rule matched only by spelling stands in for the next
+	// exact match after it (or the fallback), so it goes when that one denies.
+	// An ai_evaluation rule there could deny too, but could as well approve:
+	// a person deciding is the safer of the two.
 	out := matched[:0:0]
 	for i, r := range matched {
-		if !exact[i] && r.Action == RuleActionHumanApproval && laterDenies(matched[i+1:], exact[i+1:]) {
+		if !exact[i] && r.Action == RuleActionHumanApproval && nextDenies(matched[i+1:], exact[i+1:], fallbackDenies) {
 			continue
 		}
 		out = append(out, r)
@@ -87,15 +89,15 @@ func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []Approval
 	return out
 }
 
-// laterDenies reports whether an exactly matching rule in rules is an
-// auto_deny rule.
-func laterDenies(rules []ApprovalRule, exact []bool) bool {
+// nextDenies reports whether the first exactly matching rule in rules is an
+// auto_deny rule or, when none matches exactly, whether the fallback denies.
+func nextDenies(rules []ApprovalRule, exact []bool, fallbackDenies func() bool) bool {
 	for i, r := range rules {
-		if exact[i] && r.Action == RuleActionAutoDeny {
-			return true
+		if exact[i] {
+			return r.Action == RuleActionAutoDeny
 		}
 	}
-	return false
+	return fallbackDenies != nil && fallbackDenies()
 }
 
 // matchAgentCUIDs returns true when cuids is empty (match all) or contains agentCUID.

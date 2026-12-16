@@ -33,9 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   get. A respelled name never makes a decision looser: in `pkg/policy`,
   `Evaluate` tries the cleaned names in its cleaned passes, where allow and
   notify rules match only the name as sent, and keeps the stricter answer; in
-  Atryum's approval rules, only `auto_deny` rules, and `human_approval` rules
-  with no exactly matching `auto_deny` rule after them, match a respelled
-  name. The upstream still receives, and the invocation record still shows,
+  Atryum's approval rules, only `auto_deny` rules and `human_approval` rules
+  match a respelled name, and a `human_approval` rule only when what would
+  decide without it doesn't deny: the next exactly matching rule, or, with
+  none, the `always_deny` policy. The upstream still receives, and the invocation record still shows,
   the name as the agent sent it. New `policy.Name` gives embedders the same
   cleaning for rules of their own.
 - The cleaning `args.*` conditions get now also folds case fully (`ß` and `ẞ`

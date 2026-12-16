@@ -100,3 +100,69 @@ func TestInvokeDeniesToolNameSpellings(t *testing.T) {
 		t.Errorf("upstream saw %q, want only the allowed call, named as sent: [Read_File]", seen)
 	}
 }
+
+// newSpellingService is a service over one "github" upstream with rules and a
+// default policy, for the respelled-name tests below.
+func newSpellingService(t *testing.T, rules []invocation.ApprovalRule, fallback policy.Provider) *invocation.Service {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}})
+	}))
+	t.Cleanup(upstream.Close)
+	db := newSQLiteTestDB(t)
+	resolver := mcp.NewResolver(store.NewServerRepo(db), config.Config{
+		Defaults:  config.DefaultsConfig{RequestTimeoutSeconds: 5},
+		Upstreams: []config.UpstreamConfig{{Name: "github", Mode: "http", BaseURL: upstream.URL, Enabled: true, TimeoutSeconds: 5}},
+	})
+	if err := resolver.BootstrapIfEmpty(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if err := store.NewRulesRepo(db).Create(context.Background(), store.Rule{
+			ID: r.ID, Action: r.Action, ServerPatterns: r.ServerPatterns, ToolPatterns: r.ToolPatterns, Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return invocation.NewService(
+		store.NewInvocationRepo(db), store.NewEventRepo(db), resolver,
+		mcp.NewHTTPClient(), fallback, 5*time.Second, stubRulesStore{rules: rules}, nil, nil, nil,
+	)
+}
+
+// In the recommended layout (hold a tool for a person, approve the rest of a
+// server, deny everything else), a respelled name is held for a person, not
+// auto-approved by the server rule.
+func TestInvokeHoldsRespelledNameInRecommendedLayout(t *testing.T) {
+	svc := newSpellingService(t, []invocation.ApprovalRule{
+		{ID: "rule_hold_delete", Action: invocation.RuleActionHumanApproval, ToolPatterns: []string{"delete_file"}, Enabled: true},
+		{ID: "rule_github", Action: invocation.RuleActionAutoApprove, ServerPatterns: []string{"github"}, Enabled: true},
+		{ID: "rule_deny_rest", Action: invocation.RuleActionAutoDeny, ServerPatterns: []string{"*"}, ToolPatterns: []string{"*"}, Enabled: true},
+	}, policy.AlwaysApproveProvider{})
+	// Held calls wait for a person: deny it once it shows up pending. A call
+	// auto-approved instead returns before this finds anything pending.
+	go denyNextInvocation(t, svc, 100*time.Millisecond)
+	resp, err := svc.Invoke(context.Background(), invocation.CreateInvocationRequest{Server: "github", Tool: "DELETE_FILE", Input: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Status == "auto_approved" || resp.Approval.Status == "auto_denied" {
+		t.Fatalf("Invoke(DELETE_FILE) = %s %+v, want held for a person (then denied by them)", resp.Status, resp.Approval)
+	}
+}
+
+// A respelled name that only a human_approval rule matches is still denied
+// by a denying default policy, as the name no rule matches would be.
+func TestInvokeRespelledNameKeepsDenyingDefaultPolicy(t *testing.T) {
+	svc := newSpellingService(t, []invocation.ApprovalRule{
+		{ID: "rule_hold_delete", Action: invocation.RuleActionHumanApproval, ToolPatterns: []string{"delete_file"}, Enabled: true},
+	}, policy.AlwaysDenyProvider{})
+	go denyNextInvocation(t, svc, 100*time.Millisecond) // only finds something if the call is wrongly held
+	resp, err := svc.Invoke(context.Background(), invocation.CreateInvocationRequest{Server: "github", Tool: "DELETE_FILE", Input: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Status != "auto_denied" {
+		t.Fatalf("Invoke(DELETE_FILE) = %s %+v, want auto_denied by the default policy", resp.Status, resp.Approval)
+	}
+}
