@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The MCP proxy no longer forwards non-tool methods to upstream servers.
+  Before, any JSON-RPC method other than `initialize`, `tools/list` and
+  `tools/call` (for example `resources/read`, `prompts/get` or
+  `completion/complete`) was sent to the upstream with Atryum's credentials
+  for it and no rule decision. Now only `ping`, `notifications/cancelled`,
+  `notifications/progress` and `notifications/roots/list_changed` are
+  forwarded; any other request gets JSON-RPC error `-32601` without reaching
+  the upstream, and any other notification or client response is answered
+  `202` and dropped. `tools/call` is unchanged. Atryum's `initialize` result
+  only ever offered the tools capability, so clients that follow the MCP spec
+  aren't affected.
+
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
