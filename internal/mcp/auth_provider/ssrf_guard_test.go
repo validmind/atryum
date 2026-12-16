@@ -1,7 +1,9 @@
 package authprovider
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -272,4 +274,59 @@ func TestTokenErrorDoesNotReflectTheResponseBody(t *testing.T) {
 		}
 		server.Close()
 	}
+}
+
+// rawTCPListener answers every connection with one line that isn't HTTP, the
+// way a Redis or SMTP port on the registered host would.
+func rawTCPListener(t *testing.T, line string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				_, _ = bufio.NewReader(conn).ReadString('\n')
+				_, _ = conn.Write([]byte(line))
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// A reply that isn't HTTP must not reach the error either: Go's transport
+// quotes part of it in its own error text.
+func TestNonHTTPReplyDoesNotReachTheError(t *testing.T) {
+	const secret = "SECRET-INTERNAL-VALUE"
+	base := rawTCPListener(t, "-ERR "+secret+" unknown command\r\n")
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("%s error must not carry the reply, got %v", what, err)
+		}
+	}
+
+	_, err := OAuthDynamicClientProvider{}.BuildConnectRequest(context.Background(), mcp.Upstream{
+		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: base,
+		OAuthAuthorizeURL: base + "/auth", OAuthTokenURL: base + "/token",
+	}, "http://atryum.test/cb", "state")
+	check("discovery", err)
+
+	_, err = registerOAuthClient(context.Background(), netguard.HostOf(base), base+"/register", "http://atryum.test/cb", "")
+	check("registration", err)
+
+	up := mcp.Upstream{Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: base, OAuthTokenURL: base + "/token", OAuthClientID: "client"}
+	_, err = OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), up, "code", "http://atryum.test/cb", ConnectSession{CodeVerifier: "v"})
+	check("token exchange", err)
+
+	_, err = mcp.NewHTTPClient().RefreshOAuthToken(context.Background(), up, "refresh")
+	check("token refresh", err)
 }

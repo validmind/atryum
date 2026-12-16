@@ -47,8 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an internal address of the registered host could otherwise be read back
   through the **Connect** error (up to 400 bytes). Errors now show the HTTP
   status and, when the reply is OAuth JSON, its `error` code (such as
-  `invalid_grant`); `error_description` and other text are left out. Set
-  `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+  `invalid_grant`); `error_description` and other text are left out. When
+  the endpoint can't be reached or answers with something that isn't HTTP,
+  the error says only that it couldn't reach the registration or token
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,

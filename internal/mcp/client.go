@@ -584,7 +584,7 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token exchange transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
@@ -619,7 +619,7 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token refresh transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
