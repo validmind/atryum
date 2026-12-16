@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -216,5 +219,23 @@ max_api_request_body_bytes = 2097152
 	}
 	if cfg.Server.MaxRequestBodyBytes != 0 || cfg.Server.MaxAPIRequestBodyBytes != 0 {
 		t.Fatalf("unset limits = %d, %d", cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	}
+}
+
+func TestLoadRequestBodyLimitsWarnsOnBadEnv(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Setenv("ATRYUM_MAX_REQUEST_BODY_BYTES", "10MiB")
+	t.Setenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES", "")
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.MaxRequestBodyBytes != 0 {
+		t.Fatalf("MaxRequestBodyBytes = %d, want 0 (default)", cfg.Server.MaxRequestBodyBytes)
+	}
+	if !strings.Contains(buf.String(), `WARNING: ignoring ATRYUM_MAX_REQUEST_BODY_BYTES="10MiB"`) {
+		t.Fatalf("log = %q", buf.String())
 	}
 }

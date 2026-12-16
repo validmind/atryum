@@ -245,7 +245,7 @@ After first-run bootstrap, edit MCP servers through the UI/API; TOML `[[upstream
 - `[server] max_request_body_bytes` (default 10 MiB, `ATRYUM_MAX_REQUEST_BODY_BYTES`) is the ceiling for every route, including routes an embedding program adds. It is also the limit of the agent routes, `/mcp/{server}`, `POST /api/v1/invocations` and `POST`/`PATCH /api/v1/external/invocations`, because their bodies carry a tool call's arguments or, on the hook path's `PATCH`, its result. Raise it if your agents send or record larger tool payloads.
 - `[server] max_api_request_body_bytes` (default 1 MiB, `ATRYUM_MAX_API_REQUEST_BODY_BYTES`) is the limit of the operator and review API (`/api/v1/review/...`, `/servers`, `/rules`, `/agents`, `/settings`, `/plans`, and the rest) and of the agent routes that take small documents: `/api/v1/external/plans`, `/api/v1/external/sessions` and `/api/v1/agent/rules`. It can't exceed the ceiling.
 
-The operator-token sign-in (`POST /api/v1/auth/operator-token`) takes at most 4 KiB. A value of 0 or less keeps the default.
+The operator-token sign-in (`POST /api/v1/auth/operator-token`) takes at most 4 KiB. A value of 0 or less keeps the default. Atryum logs the limits in effect at startup, warns when the API limit is above the ceiling, and warns about and ignores an environment value that isn't a whole number of bytes.
 
 When `backend.base_url` is empty, the ValidMind backend connection check is skipped for local standalone runs. When it is set, startup fails if credentials are missing or `GET /api/atryum/unstable/connection` is rejected. Environment variables override TOML: `VM_BASE_URL`, `VM_MACHINE_KEY`, `VM_MACHINE_SECRET`, and `VM_CONNECTION_TIMEOUT_SECONDS`.
 

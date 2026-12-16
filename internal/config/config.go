@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -301,11 +302,15 @@ func (c *ServerConfig) applyOperatorEnv() {
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_MAX_REQUEST_BODY_BYTES")); value != "" {
 		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
 			c.MaxRequestBodyBytes = parsed
+		} else {
+			log.Printf("WARNING: ignoring ATRYUM_MAX_REQUEST_BODY_BYTES=%q: not a whole number of bytes", value)
 		}
 	}
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES")); value != "" {
 		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
 			c.MaxAPIRequestBodyBytes = parsed
+		} else {
+			log.Printf("WARNING: ignoring ATRYUM_MAX_API_REQUEST_BODY_BYTES=%q: not a whole number of bytes", value)
 		}
 	}
 }
