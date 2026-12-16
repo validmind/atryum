@@ -198,6 +198,16 @@ func applyMigrationRecorded(db *sql.DB, m migration, dialect Dialect, record fun
 	}
 	defer tx.Rollback()
 
+	if dialect == DialectPostgres {
+		// Row-level security is forced on the tenant tables (migration 036),
+		// so the owner running this sees only the session's tenant, except
+		// through the owner's migrate policy, which this turns on for this
+		// transaction alone: a migration reaches every tenant's rows.
+		if _, err := tx.Exec(`SELECT set_config('app.migrating', 'on', true)`); err != nil {
+			return fmt.Errorf("turn on app.migrating: %w", err)
+		}
+	}
+
 	for _, step := range m.Steps {
 		if step.Run != nil {
 			if err := step.Run(tx, dialect); err != nil {
