@@ -31,6 +31,8 @@ Atryum can intercept raw tool calls from the harness, proxy mcp tool calls, or c
 
 Ready to install and try it? Follow the [quickstart](https://atryum.org/documentation/1_quickstart.html) for a 5 minute tour!
 
+The install script (`install_atryum.sh`) checks the downloaded binary against the release's `SHA256SUMS` before making it executable, and stops if the checksum is missing or doesn't match. To check a binary you downloaded yourself, run `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS) in the folder that holds both.
+
 --- 
 ## How agents reach Atryum
 

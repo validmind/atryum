@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `install_atryum.sh` verifies the binary before making it executable.
+  Releases now publish a `SHA256SUMS` file, and the installer checks the
+  downloaded binary's SHA-256 against it with `sha256sum` (or `shasum -a 256`
+  on macOS). If the release has no `SHA256SUMS`, the file has no line for the
+  binary, or the hash doesn't match, the installer stops with an error and
+  deletes the download. Releases published before this change have no
+  `SHA256SUMS`, so the installer won't install them; download those by hand.
+
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
