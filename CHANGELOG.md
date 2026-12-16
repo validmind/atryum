@@ -34,6 +34,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
+- `atryum.OpenPostgres` refuses a login that row-level security doesn't
+  bind: a superuser, a role with `BYPASSRLS`, or an owner of the tables
+  (directly or through membership), the same check the server runs with
+  `WithRequestTenant`. Before, a pool opened through it as such a login read
+  every tenant's rows with no error. It now connects once when called, so it
+  also fails when the database can't be reached. Work meant to run as the
+  owner (migrations, administration commands) uses the new
+  `atryum.OpenPostgresUnchecked`.
+- Row-level security is forced on every tenant table (migration
+  `036_force_row_security`), so the tables' owner is bound by the tenant
+  policy too, unless it is a superuser or has `BYPASSRLS`. Migrations still
+  reach every tenant: each table gets a policy for its owner that admits every
+  row while `app.migrating` is on, and the migration runner turns that on in
+  each migration's transaction, built-in and `WithMigrations` alike. A
+  connection as the owner that sets no tenant (`psql`, for example) now sees no
+  rows, and `pg_dump` as the owner fails on these tables: back up as a
+  superuser or a `BYPASSRLS` role. Code that runs as the owner is bound too:
+  a `SECURITY DEFINER` function, view or trigger owned by the tables' owner
+  now sees only the calling session's tenant, so one that looks across
+  tenants (for example, to find which tenant an agent key belongs to) needs a
+  policy of its own before upgrading.
 
 ### Fixed
 

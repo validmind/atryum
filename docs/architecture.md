@@ -371,12 +371,28 @@ connection only the rows of the tenant in its `app.tenant_id` setting.
   only the servers stored for it.
 - Open any pool of your own on Atryum's tables with `atryum.OpenPostgres`, which
   does the same. A plain pool sets no tenant, so it reads no rows and its
-  inserts fail.
-- Row-level security binds only a role that doesn't own the tables and doesn't
-  have `BYPASSRLS`. Connect as a separate application role; the owner sees
-  every tenant. With `WithRequestTenant` set, Atryum refuses to start as a
-  superuser, a `BYPASSRLS` role or an owner of the tables, or as a member of
-  one.
+  inserts fail. `OpenPostgres` refuses a login that row-level security
+  doesn't bind (below); for work meant to run as the owner, such as a
+  migration or an administration command, use `atryum.OpenPostgresUnchecked`.
+- Row-level security is forced on the tenant tables, so it binds their owner
+  too, but never a superuser or a role with `BYPASSRLS`. Serve as a separate
+  application role that owns nothing: with `WithRequestTenant` set, Atryum
+  refuses to start as a superuser, a `BYPASSRLS` role or an owner of the
+  tables, or as a member of one, and `atryum.OpenPostgres` refuses the same
+  logins.
+- Forcing it binds code that runs as the owner too: a `SECURITY DEFINER`
+  function, a view or a trigger owned by the tables' owner sees only the
+  tenant in the calling session's `app.tenant_id`, not every tenant. A
+  function that looks something up across tenants (which tenant an agent key
+  belongs to, for example) finds nothing outside the caller's tenant unless a
+  policy of its own admits it.
+- Migrate as the owner. Each tenant table has a policy for its owner that
+  admits every row while the session setting `app.migrating` is on, and the
+  migration runner turns it on inside each migration's transaction (Atryum's
+  and `WithMigrations`'), so a migration reaches every tenant. Outside a
+  migration the owner sees only the tenant it set, and nothing when it sets
+  none, so `psql` as the owner shows no rows and `pg_dump` as the owner fails;
+  back up as a superuser or a `BYPASSRLS` role.
 - Needs PostgreSQL 15 or later. The tenant is a session setting, so don't put a
   transaction-mode pooler (PgBouncer in transaction mode) between Atryum and
   the database.

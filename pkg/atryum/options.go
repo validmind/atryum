@@ -3,6 +3,7 @@ package atryum
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 
 	"github.com/validmind/atryum/internal/auth"
@@ -10,6 +11,7 @@ import (
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/pkg/authz"
 	"github.com/validmind/atryum/pkg/migrations"
+	"github.com/validmind/atryum/pkg/tenant"
 )
 
 // The types an embedding program's decider and event hook work with. They
@@ -247,7 +249,35 @@ type DBPool = store.DBPool
 // each connection acts for the tenant on the call's context (package
 // tenant). A pool that reads or writes atryum's tables needs it, since
 // row-level security shows a connection that set no tenant nothing.
-func OpenPostgres(dsn string) (*sql.DB, error) { return store.OpenPostgres(dsn) }
+//
+// It connects once and refuses a login that row-level security doesn't
+// bind, the same check Main runs with WithRequestTenant: a superuser, a role
+// with BYPASSRLS, or an owner of a table with row-level security, directly
+// or through membership. Through such a login every tenant reads every
+// other's rows. Connect as a login that owns nothing, or, for work that is
+// meant to run as the owner (migrations, administration), use
+// OpenPostgresUnchecked.
+func OpenPostgres(dsn string) (*sql.DB, error) {
+	db, err := store.OpenPostgres(dsn)
+	if err != nil {
+		return nil, err
+	}
+	// The check reads only catalogs; naming a tenant keeps it working once
+	// WithRequestTenant makes a context without one an error.
+	if err := store.CheckRowSecurityBinds(tenant.With(context.Background(), tenant.Default), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("atryum.OpenPostgres: %w", err)
+	}
+	return db, nil
+}
+
+// OpenPostgresUnchecked is OpenPostgres without the login check, for a pool
+// that runs as the tables' owner on purpose: a migration or an
+// administration command. Row-level security is forced on atryum's tables,
+// so an owner that isn't a superuser and doesn't have BYPASSRLS still sees
+// only the tenant on the call's context; a superuser or a BYPASSRLS role sees
+// every tenant. Don't serve requests through it.
+func OpenPostgresUnchecked(dsn string) (*sql.DB, error) { return store.OpenPostgres(dsn) }
 
 // WithDBPool sizes the PostgreSQL connection pool. Each set (non-zero) field
 // overrides server.database_pool in the config file, which overrides the
