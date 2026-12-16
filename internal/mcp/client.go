@@ -661,12 +661,12 @@ func OAuthErrorCode(body []byte) string {
 
 func parseOAuthTokenResponse(statusCode int, bodyBytes []byte, operation string) (OAuthToken, error) {
 	var payload struct {
-		AccessToken      string `json:"access_token"`
-		RefreshToken     string `json:"refresh_token"`
-		TokenType        string `json:"token_type"`
-		Scope            string `json:"scope"`
-		ExpiresIn        int    `json:"expires_in"`
-		Error            string `json:"error"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		Scope        string `json:"scope"`
+		ExpiresIn    int    `json:"expires_in"`
+		Error        string `json:"error"`
 	}
 	_ = json.Unmarshal(bodyBytes, &payload)
 	if statusCode >= http.StatusBadRequest || payload.Error != "" || payload.AccessToken == "" {
