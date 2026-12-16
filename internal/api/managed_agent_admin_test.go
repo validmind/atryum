@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/validmind/atryum/internal/managedagents"
+	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/pkg/authz"
 )
 
@@ -294,5 +296,35 @@ func TestABindingWinsOverAnAliasAddedDuringConnect(t *testing.T) {
 
 	if got := r.api.resolveAgentRecordForRules(context.Background(), claudeID); got != payments {
 		t.Fatalf("%s resolves to %s, want the agent it is bound to (%s), not the member's alias", claudeID, got, payments)
+	}
+}
+
+// failingBindingsList is the bindings store with ListByAgent failing.
+type failingBindingsList struct{ *store.ManagedAgentBindingRepo }
+
+func (failingBindingsList) ListByAgent(context.Context, string) ([]store.ManagedAgentBinding, error) {
+	return nil, errors.New("boom")
+}
+
+// If a member's DELETE can't read the agent's bindings, it fails closed: 500,
+// and the agent and its bindings stay, with no call to Anthropic.
+func TestMemberDeleteFailsClosedWhenBindingsCantBeRead(t *testing.T) {
+	const boundID = "agent_01mine"
+	r, bindings, _ := newManagedAgentsIdentityRig(t, "agent_01victim")
+	mine := memberAgentBoundByAdmin(t, r, boundID)
+	r.api.SetManagedAgentBindings(failingBindingsList{bindings})
+
+	w := r.do(http.MethodDelete, "/api/v1/agents/"+mine, r.token("member-1", false), "")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("member DELETE with a failing bindings read should be 500, got %d %s", w.Code, w.Body.String())
+	}
+	if n := len(r.managed.claims) + len(r.managed.releases); n != 0 {
+		t.Fatalf("member DELETE made %d call(s) to Anthropic: claims %+v releases %+v", n, r.managed.claims, r.managed.releases)
+	}
+	if _, err := r.agents.Get(context.Background(), mine); err != nil {
+		t.Fatalf("a failed DELETE removed the agent: %v", err)
+	}
+	if got := boundAgent(t, bindings, r.agents, boundID); got != mine {
+		t.Fatalf("%s is bound to %s, want %s", boundID, got, mine)
 	}
 }
