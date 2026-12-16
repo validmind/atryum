@@ -32,10 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Upgrading:** if you mount a volume or host directory at `/app` (or wherever
   `database_path` points) that an earlier, root-run image wrote to, make it
   writable by the new user once before starting the new image, for example
-  `chown -R 65532:65532 <volume path>`, or Atryum can't open its database. A
-  bind-mounted `atryum.toml` must be readable by that UID (mode 0644, not
-  0600). On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the
-  image.
+  `chown -R 65532:65532 <volume path>`, or Atryum fails to start (permission
+  denied on its database or operator token file). A bind-mounted
+  `atryum.toml` must be readable by UID 65532 (mode 0644, or owned by 65532).
+  On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the image.
 - Dependencies with known vulnerabilities that Atryum's code calls are
   upgraded: `golang.org/x/net` v0.64.0, `golang.org/x/text` v0.44.0,
   `go.opentelemetry.io/otel` (and `sdk`, `trace`, the OTLP trace exporters)

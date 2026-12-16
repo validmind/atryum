@@ -11,6 +11,7 @@ on:
       - "cmd/**"
       - "internal/**"
       - "pkg/**"
+      - "scripts/**"
       - "go.mod"
       - "go.sum"
       - "Dockerfile*"
@@ -20,6 +21,7 @@ on:
       - "cmd/**"
       - "internal/**"
       - "pkg/**"
+      - "scripts/**"
       - "go.mod"
       - "go.sum"
       - "Dockerfile*"
@@ -61,9 +63,10 @@ jobs:
       - name: Release images build with that toolchain
         run: |
           want="golang:${{ steps.toolchain.outputs.version }}-"
+          pattern="^FROM ${want//./\\.}"
           status=0
           for f in Dockerfile Dockerfile.prod Dockerfile.integrations; do
-            if ! grep -q "^FROM ${want}" "$f"; then
+            if ! grep -q "$pattern" "$f"; then
               echo "$f does not build with ${want}*; keep it in step with go.mod's toolchain line" >&2
               status=1
             fi
