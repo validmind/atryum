@@ -444,6 +444,16 @@ func (w *watcher) handleToolUse(ctx context.Context, evt RawEvent) bool {
 	}
 	source := w.cfgSource(tu)
 	eventID := tu.EventID
+	// The idempotency key is the event ID, and Submit compares tool and input
+	// but not the event kind, which picks the reply shape (tool_confirmation
+	// or custom_tool_result). A replay of a known event with its kind changed
+	// is a conflict, like a changed tool or input, and keeps the kind first
+	// recorded. A call recorded without a kind (before kinds were persisted)
+	// counts as matching.
+	if isCustom, known := w.customToolUse(ctx, eventID); known && isCustom != tu.IsCustom {
+		w.log().Warn("tool-use replay changed its kind; ignoring it", "tool_use_event_id", eventID, "kind", tu.Kind, "error", invocation.ErrIdempotencyConflict)
+		return false
+	}
 	sessionContext := w.recentSessionContext()
 	resp, err := w.svc.inv.Submit(auth.WithIdentity(ctx, w.identity()), invocation.ExternalSubmitRequest{
 		Source:                 source,
