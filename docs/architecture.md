@@ -380,6 +380,12 @@ connection only the rows of the tenant in its `app.tenant_id` setting.
   refuses to start as a superuser, a `BYPASSRLS` role or an owner of the
   tables, or as a member of one, and `atryum.OpenPostgres` refuses the same
   logins.
+- Forcing it binds code that runs as the owner too: a `SECURITY DEFINER`
+  function, a view or a trigger owned by the tables' owner sees only the
+  tenant in the calling session's `app.tenant_id`, not every tenant. A
+  function that looks something up across tenants (which tenant an agent key
+  belongs to, for example) finds nothing outside the caller's tenant unless a
+  policy of its own admits it.
 - Migrate as the owner. Each tenant table has a policy for its owner that
   admits every row while the session setting `app.migrating` is on, and the
   migration runner turns it on inside each migration's transaction (Atryum's

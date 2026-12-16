@@ -50,7 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each migration's transaction, built-in and `WithMigrations` alike. A
   connection as the owner that sets no tenant (`psql`, for example) now sees no
   rows, and `pg_dump` as the owner fails on these tables: back up as a
-  superuser or a `BYPASSRLS` role.
+  superuser or a `BYPASSRLS` role. Code that runs as the owner is bound too:
+  a `SECURITY DEFINER` function, view or trigger owned by the tables' owner
+  now sees only the calling session's tenant, so one that looks across
+  tenants (for example, to find which tenant an agent key belongs to) needs a
+  policy of its own before upgrading.
 
 ### Fixed
 
