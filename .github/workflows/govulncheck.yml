@@ -1,0 +1,84 @@
+name: govulncheck
+
+# Fails when the code calls a known-vulnerable function in a dependency or in
+# the Go standard library of the toolchain pinned in go.mod. Runs on changes
+# and weekly, because new advisories land without any change here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "pkg/**"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile*"
+      - ".github/workflows/govulncheck.yml"
+  pull_request:
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "pkg/**"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile*"
+      - ".github/workflows/govulncheck.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: govulncheck-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOVULNCHECK_VERSION: v1.11.0
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Scan with the exact toolchain the release is built with (go.mod's
+      # toolchain line), not the minimum from the go line.
+      - name: Read toolchain from go.mod
+        id: toolchain
+        run: |
+          version="$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' go.mod)"
+          if [ -z "$version" ]; then
+            echo "go.mod has no toolchain line" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Release images build with that toolchain
+        run: |
+          want="golang:${{ steps.toolchain.outputs.version }}-"
+          status=0
+          for f in Dockerfile Dockerfile.prod Dockerfile.integrations; do
+            if ! grep -q "^FROM ${want}" "$f"; then
+              echo "$f does not build with ${want}*; keep it in step with go.mod's toolchain line" >&2
+              status=1
+            fi
+          done
+          exit $status
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache-dependency-path: go.sum
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+
+      - name: Run govulncheck
+        env:
+          GOTOOLCHAIN: local
+        run: govulncheck ./...

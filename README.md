@@ -257,6 +257,8 @@ docker compose --profile prod up    # one binary, embedded UI :8080
 
 `docker compose up` alone starts only Postgres. Use `docker compose down -v` between profile switches if you hit port or network state weirdness.
 
+The images run as a non-root user (UID 65532 for `Dockerfile.prod`, 1000 for `Dockerfile`) that owns `/app`, where the default SQLite database lives. A mounted `atryum.toml` must be readable by that user.
+
 ## Debugging
 
 ```bash

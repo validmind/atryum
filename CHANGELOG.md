@@ -24,6 +24,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The container images run as a non-root user. The release image
+  (`Dockerfile.prod`) runs as UID/GID 65532 (`atryum`), the development image
+  (`Dockerfile`) as UID/GID 1000 (`node`). `/app` is owned by that user, so the
+  default SQLite database (`./atryum.db`) and the operator token beside it are
+  written as before.
+  **Upgrading:** if you mount a volume or host directory at `/app` (or wherever
+  `database_path` points) that an earlier, root-run image wrote to, make it
+  writable by the new user once before starting the new image, for example
+  `chown -R 65532:65532 <volume path>`, or Atryum can't open its database. A
+  bind-mounted `atryum.toml` must be readable by that UID (mode 0644, not
+  0600). On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the
+  image.
+- Dependencies with known vulnerabilities that Atryum's code calls are
+  upgraded: `golang.org/x/net` v0.64.0, `golang.org/x/text` v0.44.0,
+  `go.opentelemetry.io/otel` (and `sdk`, `trace`, the OTLP trace exporters)
+  v1.47.0, `google.golang.org/grpc` v1.83.2. Binaries and images are built
+  with Go 1.27.5 (`go.mod` requires Go 1.27 and pins `toolchain go1.27.5`),
+  which carries the standard-library fixes. `govulncheck ./...` now reports no
+  called vulnerabilities and runs in CI on every Go change and weekly.
+
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
