@@ -49,9 +49,9 @@ type rulesStore interface {
 // invisible characters; see policy.Name), so an auto_deny rule on
 // "delete_file" holds against "DELETE_FILE". Such a spelling match never makes
 // the decision looser than the exact matches alone would: it is kept only for
-// an auto_deny rule, or a human_approval rule with no auto_deny or
-// ai_evaluation rule matching exactly after it. An auto_approve or
-// ai_evaluation rule matches only the names as sent.
+// an auto_deny rule, or a human_approval rule with no auto_deny rule matching
+// exactly after it. An auto_approve or ai_evaluation rule matches only the
+// names as sent.
 func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []ApprovalRule {
 	var (
 		matched []ApprovalRule
@@ -75,10 +75,11 @@ func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []Approval
 	}
 	// A human_approval rule matched only by spelling stands in for whatever
 	// the exact matches after it would decide, so it stays only when none of
-	// them could decide never.
+	// them is an auto_deny. A later ai_evaluation rule could deny too, but it
+	// could as well approve: a person deciding is the safer of the two.
 	out := matched[:0:0]
 	for i, r := range matched {
-		if !exact[i] && r.Action == RuleActionHumanApproval && laterCouldDeny(matched[i+1:], exact[i+1:]) {
+		if !exact[i] && r.Action == RuleActionHumanApproval && laterDenies(matched[i+1:], exact[i+1:]) {
 			continue
 		}
 		out = append(out, r)
@@ -86,11 +87,11 @@ func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []Approval
 	return out
 }
 
-// laterCouldDeny reports whether an exactly matching rule in rules can decide
-// never: an auto_deny rule, or an ai_evaluation rule whose model can.
-func laterCouldDeny(rules []ApprovalRule, exact []bool) bool {
+// laterDenies reports whether an exactly matching rule in rules is an
+// auto_deny rule.
+func laterDenies(rules []ApprovalRule, exact []bool) bool {
 	for i, r := range rules {
-		if exact[i] && (r.Action == RuleActionAutoDeny || r.Action == RuleActionAIEvaluation) {
+		if exact[i] && r.Action == RuleActionAutoDeny {
 			return true
 		}
 	}

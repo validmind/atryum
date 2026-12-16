@@ -95,7 +95,10 @@ type Cond struct {
 // every server. Like conditions on args, they are written for the name as the
 // agent sent it, and Evaluate also tries them with both sides put through
 // Name (case, Unicode compatibility forms, invisible characters), so a deny
-// rule on "delete_file" also holds against "DELETE_FILE". Never marks a rule written from a charter's "never" clause;
+// rule on "delete_file" also holds against "DELETE_FILE". Allow and notify
+// rules match only the name as sent; deny, human and judge rules (a judge
+// rule only a cleaned name reaches sends the call to a person) also match
+// other spellings. Never marks a rule written from a charter's "never" clause;
 // the engine treats it like any other rule.
 type Rule struct {
 	ID     string `json:"id"`
@@ -285,7 +288,14 @@ func firstMatch(ctx context.Context, rules []Rule, c Call, judge Judge, clean *c
 }
 
 func matches(r *Rule, c Call, clean *cleaner) bool {
-	if !nameMatches(r.Tool, c.Tool, clean) || (r.Server != "" && !nameMatches(r.Server, c.Server, clean)) {
+	// In a cleaned pass an allow or notify rule matches only the names as
+	// sent: one written for "DELETE_FILE" must not shadow a deny rule on
+	// "delete_file" for the call "Delete_File".
+	byName := clean
+	if r.Action == ActionAllow || r.Action == ActionNotify {
+		byName = nil
+	}
+	if !nameMatches(r.Tool, c.Tool, byName) || (r.Server != "" && !nameMatches(r.Server, c.Server, byName)) {
 		return false
 	}
 	for _, cond := range r.When {
@@ -297,16 +307,16 @@ func matches(r *Rule, c Call, clean *cleaner) bool {
 }
 
 // nameMatches reports whether a call's tool or server name matches a rule's
-// "|"-separated globs. With a cleaner, both the globs and the name are put
-// through Name first, so a rule on "delete_file" also matches "DELETE_FILE"
-// and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" in Evaluate's cleaned passes. The
-// first pass compares them as written, so, as for arguments, cleaning can
-// only make a decision stricter.
+// "|"-separated globs. With a cleaner, it also matches when both the globs and
+// the name put through Name do, so a rule on "delete_file" also matches
+// "DELETE_FILE" and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" in Evaluate's cleaned
+// passes. The first pass compares them as written, so, as for arguments,
+// cleaning can only make a decision stricter.
 func nameMatches(pattern, name string, clean *cleaner) bool {
-	if clean == nil {
-		return glob(pattern, name)
+	if glob(pattern, name) {
+		return true
 	}
-	return glob(clean.name(pattern), clean.name(name))
+	return clean != nil && glob(clean.name(pattern), clean.name(name))
 }
 
 // globs caches compiled patterns by their text, up to maxGlobs of them.

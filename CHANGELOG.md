@@ -25,18 +25,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Rules on a tool or server name now hold against other spellings of that
-  name. A deny rule on `delete_file` also denies `DELETE_FILE`, `Delete_File`
-  and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of the call reaching a later,
-  looser rule. Names are compared after Unicode compatibility normalization
-  (NFKC), case folding and dropping invisible characters, the same cleaning
-  `args.*` conditions already get. A respelled name never makes a decision
-  looser: in `pkg/policy`, `Evaluate` tries the cleaned names in its cleaned
-  passes and keeps the stricter answer; in Atryum's approval rules, only
-  `auto_deny` rules, and `human_approval` rules with no exactly matching
-  `auto_deny` or `ai_evaluation` rule after them, match a respelled name. The
-  upstream still receives, and the invocation record still shows, the name as
-  the agent sent it. New `policy.Name` gives embedders the same cleaning for
-  rules of their own.
+  name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
+  `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
+  the call reaching a later, looser rule. Names are compared after Unicode
+  compatibility normalization (NFKC), dropping invisible characters, and lower
+  case followed by full case folding, the same cleaning `args.*` conditions
+  get. A respelled name never makes a decision looser: in `pkg/policy`,
+  `Evaluate` tries the cleaned names in its cleaned passes, where allow and
+  notify rules match only the name as sent, and keeps the stricter answer; in
+  Atryum's approval rules, only `auto_deny` rules, and `human_approval` rules
+  with no exactly matching `auto_deny` rule after them, match a respelled
+  name. The upstream still receives, and the invocation record still shows,
+  the name as the agent sent it. New `policy.Name` gives embedders the same
+  cleaning for rules of their own.
+- The cleaning `args.*` conditions get now also folds case fully (`ß` and `ẞ`
+  are `ss`, `ς` is `σ`) and drops Unicode's other default-ignorable
+  characters: variation selectors and characters such as U+034F and U+3164.
+  Like the rest of the cleaning, it can only make a decision stricter.
+  `policy.Clean`, which trims judge explanations, drops those characters too.
 
 ### Fixed
 

@@ -42,7 +42,7 @@ func TestMatchRulesToolNameSpellings(t *testing.T) {
 		{"deny written upper case catches lower", "fs", "delete_file", []ApprovalRule{denyUpper, rest}, []string{"deny-upper", "rest"}},
 		{"human: upper case", "fs", "DELETE_FILE", []ApprovalRule{human, rest}, []string{"human", "rest"}},
 		{"human: dropped before a later exact deny", "fs", "DELETE_FILE", []ApprovalRule{human, denyUpper, rest}, []string{"deny-upper", "rest"}},
-		{"human: dropped before a later exact judge", "fs", "DELETE_FILE", []ApprovalRule{human, judgeUpper, rest}, []string{"judge-upper", "rest"}},
+		{"human: kept before a later exact judge", "fs", "DELETE_FILE", []ApprovalRule{human, judgeUpper, rest}, []string{"human", "judge-upper", "rest"}},
 		{"approve: exact", "fs", "read_file", []ApprovalRule{approve}, []string{"approve"}},
 		{"approve: never by spelling", "fs", "READ_FILE", []ApprovalRule{approve}, []string{}},
 		{"judge: never by spelling", "fs", "DELETE_FILE", []ApprovalRule{judge, rest}, []string{"rest"}},
