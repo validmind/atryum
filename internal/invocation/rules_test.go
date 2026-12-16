@@ -45,7 +45,7 @@ func TestMatchRulesToolNameSpellings(t *testing.T) {
 		{"human: kept before a later exact judge", "fs", "DELETE_FILE", []ApprovalRule{human, judgeUpper, rest}, []string{"human", "judge-upper", "rest"}},
 		{"approve: exact", "fs", "read_file", []ApprovalRule{approve}, []string{"approve"}},
 		{"approve: never by spelling", "fs", "READ_FILE", []ApprovalRule{approve}, []string{}},
-		{"judge: never by spelling", "fs", "DELETE_FILE", []ApprovalRule{judge, rest}, []string{"rest"}},
+		{"judge: by spelling goes to a person", "fs", "DELETE_FILE", []ApprovalRule{judge, rest}, []string{"judge", "rest"}},
 		{"server: upper case", "PROD-DB", "query", []ApprovalRule{denyServer, rest}, []string{"deny-server", "rest"}},
 		{"disabled rule stays out", "fs", "DELETE_FILE", []ApprovalRule{{ID: "off", Action: RuleActionAutoDeny, ToolPatterns: []string{"delete_file"}}, rest}, []string{"rest"}},
 	} {
@@ -117,6 +117,43 @@ func TestMatchRulesSpellingHumanDoesNotReplaceADenyingFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ruleIDs(matchRules(rules, "fs", tc.tool, "", tc.fallback)); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("matchRules(%q) = %v, want %v", tc.tool, got, tc.want)
+			}
+		})
+	}
+}
+
+// An ai_evaluation rule matched only by spelling comes back as a
+// human_approval match: a person decides and the model isn't asked. Like a
+// human_approval rule matched by spelling, it goes when what would decide
+// without it (the next exact match, or the fallback) denies.
+func TestMatchRulesSpellingAIEvaluationGoesToAPerson(t *testing.T) {
+	judge := ApprovalRule{ID: "judge", Action: RuleActionAIEvaluation, ToolPatterns: []string{"delete_file"}, ModelConfigCUID: "m1", Enabled: true}
+	approveGitHub := ApprovalRule{ID: "approve-github", Action: RuleActionAutoApprove, ServerPatterns: []string{"github"}, Enabled: true}
+	denyGitHub := ApprovalRule{ID: "deny-github", Action: RuleActionAutoDeny, ServerPatterns: []string{"github"}, Enabled: true}
+	denies := func() bool { return true }
+	allows := func() bool { return false }
+	for _, tc := range []struct {
+		name, tool string
+		rules      []ApprovalRule
+		fallback   func() bool
+		want       []string
+	}{
+		{"exact name asks the model", "delete_file", []ApprovalRule{judge, approveGitHub}, nil, []string{"judge:ai_evaluation", "approve-github:auto_approve"}},
+		{"upper case goes to a person", "DELETE_FILE", []ApprovalRule{judge, approveGitHub}, nil, []string{"judge:human_approval", "approve-github:auto_approve"}},
+		{"escaped goes to a person", "delete%5Ffile", []ApprovalRule{judge, approveGitHub}, nil, []string{"judge:human_approval", "approve-github:auto_approve"}},
+		{"full-width goes to a person", "ｄｅｌｅｔｅ＿ｆｉｌｅ", []ApprovalRule{judge, approveGitHub}, nil, []string{"judge:human_approval", "approve-github:auto_approve"}},
+		{"dropped before a later exact deny", "DELETE_FILE", []ApprovalRule{judge, denyGitHub, approveGitHub}, nil, []string{"deny-github:auto_deny", "approve-github:auto_approve"}},
+		{"alone, no fallback", "DELETE_FILE", []ApprovalRule{judge}, nil, []string{"judge:human_approval"}},
+		{"alone, fallback that doesn't deny", "DELETE_FILE", []ApprovalRule{judge}, allows, []string{"judge:human_approval"}},
+		{"alone, denying fallback", "DELETE_FILE", []ApprovalRule{judge}, denies, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := []string{}
+			for _, r := range matchRules(tc.rules, "github", tc.tool, "", tc.fallback) {
+				got = append(got, r.ID+":"+r.Action)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("matchRules(github, %q) = %v, want %v", tc.tool, got, tc.want)
 			}
 		})
 	}

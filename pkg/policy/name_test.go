@@ -155,3 +155,42 @@ func TestAllowRuleOnAnotherSpellingDoesNotShadowDeny(t *testing.T) {
 		}
 	}
 }
+
+// A notify rule reached only by a respelled name still notifies, unless what
+// the rest of the level decides is stricter: it never shadows a later deny,
+// human or judge rule, and never replaces "no rule matched".
+func TestNotifyRuleOnRespelledName(t *testing.T) {
+	notify := Rule{ID: "notify", Tool: "delete_file", Action: ActionNotify}
+	notifyUpper := Rule{ID: "notify-upper", Tool: "DELETE_FILE", Action: ActionNotify}
+	rest := Rule{ID: "rest", Tool: "*", Action: ActionAllow}
+	judgeAll := Rule{ID: "judge-all", Tool: "*", Action: ActionJudge}
+	allows := func(context.Context, Rule) (Verdict, error) { return Verdict{Action: ActionAllow}, nil }
+	for _, tc := range []struct {
+		name  string
+		rules []Rule
+		tool  string
+		judge Judge
+		want  Action
+		rule  string
+	}{
+		{"exact name", []Rule{notify, rest}, "delete_file", nil, ActionNotify, "notify"},
+		{"upper case", []Rule{notify, rest}, "DELETE_FILE", nil, ActionNotify, "notify"},
+		{"full-width", []Rule{notify, rest}, "ｄｅｌｅｔｅ＿ｆｉｌｅ", nil, ActionNotify, "notify"},
+		{"escaped", []Rule{notify, rest}, "delete%5Ffile", nil, ActionNotify, "notify"},
+		{"does not shadow a later deny", []Rule{notifyUpper, {ID: "no-delete", Tool: "delete_file", Action: ActionDeny}, rest}, "Delete_File", nil, ActionDeny, "no-delete"},
+		{"does not shadow a later human", []Rule{notify, {ID: "ask", Tool: "*", Action: ActionHuman}}, "DELETE_FILE", nil, ActionHuman, "ask"},
+		{"a later judge that allows", []Rule{notify, judgeAll}, "DELETE_FILE", allows, ActionNotify, "notify"},
+		{"alone: no rule matched, a person decides", []Rule{notify}, "DELETE_FILE", nil, ActionHuman, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Evaluate(context.Background(), tc.rules, nil, Call{Tool: tc.tool}, tc.judge)
+			id := ""
+			if got.Rule != nil {
+				id = got.Rule.ID
+			}
+			if got.Action != tc.want || id != tc.rule {
+				t.Errorf("Evaluate(%q) = %s by %q (%s), want %s by %q", tc.tool, got.Action, id, got.Basis, tc.want, tc.rule)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,8 +105,17 @@ func TestInvokeDeniesToolNameSpellings(t *testing.T) {
 // newSpellingService is a service over one "github" upstream with rules and a
 // default policy, for the respelled-name tests below.
 func newSpellingService(t *testing.T, rules []invocation.ApprovalRule, fallback policy.Provider) *invocation.Service {
+	svc, _ := newCountingSpellingService(t, rules, fallback)
+	return svc
+}
+
+// newCountingSpellingService is newSpellingService that also counts the
+// requests the upstream receives.
+func newCountingSpellingService(t *testing.T, rules []invocation.ApprovalRule, fallback policy.Provider) (*invocation.Service, *atomic.Int32) {
 	t.Helper()
+	var sent atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}})
 	}))
 	t.Cleanup(upstream.Close)
@@ -127,7 +137,7 @@ func newSpellingService(t *testing.T, rules []invocation.ApprovalRule, fallback 
 	return invocation.NewService(
 		store.NewInvocationRepo(db), store.NewEventRepo(db), resolver,
 		mcp.NewHTTPClient(), fallback, 5*time.Second, stubRulesStore{rules: rules}, nil, nil, nil,
-	)
+	), &sent
 }
 
 // In the recommended layout (hold a tool for a person, approve the rest of a
@@ -164,5 +174,47 @@ func TestInvokeRespelledNameKeepsDenyingDefaultPolicy(t *testing.T) {
 	}
 	if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Status != "auto_denied" {
 		t.Fatalf("Invoke(DELETE_FILE) = %s %+v, want auto_denied by the default policy", resp.Status, resp.Approval)
+	}
+}
+
+// An ai_evaluation rule reached only by a respelled name sends the call to a
+// person instead of skipping to the next, looser rule: with ai_evaluation on
+// delete_file then auto_approve on the server, DELETE_FILE is held, and
+// nothing reaches the upstream. With the ai_evaluation rule alone, the
+// respelled name is held too instead of going to an approving default policy,
+// and a denying default policy still denies it.
+func TestInvokeHoldsRespelledNameForAIEvaluationRule(t *testing.T) {
+	judge := invocation.ApprovalRule{ID: "rule_judge_delete", Action: invocation.RuleActionAIEvaluation, ToolPatterns: []string{"delete_file"}, Enabled: true}
+	approveGitHub := invocation.ApprovalRule{ID: "rule_github", Action: invocation.RuleActionAutoApprove, ServerPatterns: []string{"github"}, Enabled: true}
+	for _, tc := range []struct {
+		name     string
+		rules    []invocation.ApprovalRule
+		fallback policy.Provider
+		tool     string
+		held     bool
+	}{
+		{"then auto_approve on the server, upper case", []invocation.ApprovalRule{judge, approveGitHub}, policy.AlwaysApproveProvider{}, "DELETE_FILE", true},
+		{"then auto_approve on the server, escaped", []invocation.ApprovalRule{judge, approveGitHub}, policy.AlwaysApproveProvider{}, "delete%5Ffile", true},
+		{"alone, approving default policy", []invocation.ApprovalRule{judge}, policy.AlwaysApproveProvider{}, "DELETE_FILE", true},
+		{"alone, denying default policy", []invocation.ApprovalRule{judge}, policy.AlwaysDenyProvider{}, "DELETE_FILE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, sent := newCountingSpellingService(t, tc.rules, tc.fallback)
+			go denyNextInvocation(t, svc, 100*time.Millisecond) // finds a pending call only if it is held
+			resp, err := svc.Invoke(context.Background(), invocation.CreateInvocationRequest{Server: "github", Tool: tc.tool, Input: map[string]any{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.held {
+				if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Status == "auto_approved" || resp.Approval.Status == "auto_denied" {
+					t.Fatalf("Invoke(%q) = %s %+v, want held for a person (then denied by them)", tc.tool, resp.Status, resp.Approval)
+				}
+			} else if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Status != "auto_denied" {
+				t.Fatalf("Invoke(%q) = %s %+v, want auto_denied by the default policy", tc.tool, resp.Status, resp.Approval)
+			}
+			if n := sent.Load(); n != 0 {
+				t.Errorf("upstream received %d requests, want none", n)
+			}
+		})
 	}
 }

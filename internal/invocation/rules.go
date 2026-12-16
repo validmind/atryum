@@ -46,14 +46,17 @@ type rulesStore interface {
 //
 // Patterns are written for the names as sent, and a rule also matches a
 // different spelling of its server and tool names (case, full-width forms,
-// invisible characters; see policy.Name), so an auto_deny rule on
-// "delete_file" holds against "DELETE_FILE". Such a spelling match never makes
-// the decision looser than the exact matches alone would: it is kept only for
-// an auto_deny rule, or a human_approval rule unless what would decide without
-// it denies. That is the next exact match after it when it is an auto_deny
-// rule, or, with no exact match after it, the caller's fallback when
-// fallbackDenies (nil for a fallback that never denies) reports that it would
-// deny. An auto_approve or ai_evaluation rule matches only the names as sent.
+// invisible characters, %XX escapes; see policy.Name), so an auto_deny rule
+// on "delete_file" holds against "DELETE_FILE". Such a spelling match never
+// makes the decision looser than the exact matches alone would. An auto_deny
+// rule matched by spelling is kept. A human_approval rule matched by spelling
+// is kept unless what would decide without it denies: the next exact match
+// after it when that is an auto_deny rule, or, with no exact match after it,
+// the caller's fallback when fallbackDenies (nil for a fallback that never
+// denies) reports that it would deny. An ai_evaluation rule matched by
+// spelling comes back as a human_approval rule, under the same condition: a
+// person decides and the model isn't asked. An auto_approve rule matches only
+// the names as sent.
 func matchRules(rules []ApprovalRule, server, tool, agentCUID string, fallbackDenies func() bool) []ApprovalRule {
 	var (
 		matched []ApprovalRule
@@ -70,10 +73,19 @@ func matchRules(rules []ApprovalRule, server, tool, agentCUID string, fallbackDe
 			matched, exact = append(matched, r), append(exact, true)
 			continue
 		}
-		if (r.Action == RuleActionAutoDeny || r.Action == RuleActionHumanApproval) &&
-			matchNames(r.ServerPatterns, server) && matchNames(r.ToolPatterns, tool) {
-			matched, exact = append(matched, r), append(exact, false)
+		if !matchNames(r.ServerPatterns, server) || !matchNames(r.ToolPatterns, tool) {
+			continue
 		}
+		switch r.Action {
+		case RuleActionAutoDeny, RuleActionHumanApproval:
+		case RuleActionAIEvaluation:
+			// The model would judge a name the rule wasn't written for: a
+			// person decides instead, as pkg/policy does for a judge rule.
+			r.Action = RuleActionHumanApproval
+		default:
+			continue
+		}
+		matched, exact = append(matched, r), append(exact, false)
 	}
 	// A human_approval rule matched only by spelling stands in for the next
 	// exact match after it (or the fallback), so it goes when that one denies.
