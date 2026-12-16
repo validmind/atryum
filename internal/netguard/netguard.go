@@ -75,7 +75,8 @@ func Client(trustedHost string, timeout time.Duration) *http.Client {
 }
 
 // SameHostRedirects is an http.Client CheckRedirect that follows redirects
-// only within the host of the first request.
+// only within the host of the first request, and never from https to http
+// (the call and its auth headers would travel in clear text).
 func SameHostRedirects(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -83,6 +84,11 @@ func SameHostRedirects(req *http.Request, via []*http.Request) error {
 	from := normalizeHost(via[0].URL.Hostname())
 	if to := normalizeHost(req.URL.Hostname()); to != from {
 		return fmt.Errorf("refused redirect from %s to another host (%s)", from, to)
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refused redirect from https to %s on %s", req.URL.Scheme, from)
+		}
 	}
 	return nil
 }

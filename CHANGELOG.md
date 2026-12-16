@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection is made, so DNS rebinding can't get around it. Discovery,
   client registration and token exchange and refresh don't follow redirects,
   and connect directly rather than through an HTTP proxy. Calls to the
-  upstream follow redirects only within its own host. **Connect** names the
+  upstream follow redirects only within its own host, and never from
+  `https` to `http`. **Connect** names the
   refused host in its error. An authorization server on another internal
   host than the upstream's is now refused, including a token URL set by hand.
 - Errors from OAuth client registration and token exchange or refresh no

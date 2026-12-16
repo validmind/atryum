@@ -214,3 +214,15 @@ func TestDialErrorIsNotHiddenByALaterRefusal(t *testing.T) {
 		t.Fatalf("want the real dial error named, got %v", err)
 	}
 }
+
+// A redirect on the same host may not drop from https to http: the call and
+// its auth headers would then travel in clear text.
+func TestSameHostRedirectsRefusesHTTPSDowngrade(t *testing.T) {
+	req := func(raw string) *http.Request { u, _ := url.Parse(raw); return &http.Request{URL: u} }
+	if err := SameHostRedirects(req("http://mcp.example.com/mcp/"), []*http.Request{req("https://mcp.example.com/mcp")}); err == nil {
+		t.Fatal("https -> http on the same host: want an error")
+	}
+	if err := SameHostRedirects(req("https://mcp.example.com/mcp/"), []*http.Request{req("http://mcp.example.com/mcp")}); err != nil {
+		t.Fatalf("http -> https upgrade: %v", err)
+	}
+}
