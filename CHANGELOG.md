@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ATRYUM_MAX_REQUEST_BODY_BYTES`. The operator, review and agent-management
   API defaults to 1 MiB, set with `[server] max_api_request_body_bytes` or
   `ATRYUM_MAX_API_REQUEST_BODY_BYTES`.
+  Approving or denying an invocation, approving, denying or revising a plan,
+  and creating a session still accept an empty body, but a body they can't
+  read now stops the request (413 over the limit, 400 if it isn't JSON)
+  instead of carrying on without it, for example approving without the
+  requested `create_rule`.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,

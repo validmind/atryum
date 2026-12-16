@@ -120,10 +120,31 @@ func (w *bodyLimitWriter) Flush() {
 
 func (w *bodyLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// isBodyTooLarge reports whether err comes from reading past a body limit.
-func isBodyTooLarge(err error) bool {
+// writeIfBodyTooLarge writes the 413 when err comes from reading past a body
+// limit, and reports whether it did.
+func writeIfBodyTooLarge(w http.ResponseWriter, r *http.Request, err error) bool {
 	var tooLarge *http.MaxBytesError
-	return errors.As(err, &tooLarge)
+	if !errors.As(err, &tooLarge) {
+		return false
+	}
+	writeBodyTooLarge(w, r, tooLarge.Limit)
+	return true
+}
+
+// decodeOptionalJSON decodes a request body that may be empty into v. An
+// empty body leaves v as it is. A body over the limit gets 413 and any other
+// undecodable body 400; both return false, so the handler stops before it
+// acts on a request it couldn't read (an approval without its create_rule,
+// say).
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := json.NewDecoder(r.Body).Decode(v)
+	if err == nil || err == io.EOF {
+		return true
+	}
+	if !writeIfBodyTooLarge(w, r, err) {
+		writeError(w, http.StatusBadRequest, "invalid json")
+	}
+	return false
 }
 
 // writeBodyTooLarge writes the 413 for a body over max bytes: a JSON-RPC

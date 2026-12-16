@@ -1951,8 +1951,7 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	started := time.Now()
 	var req mcp.Envelope
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		if isBodyTooLarge(err) {
-			writeBodyTooLarge(w, r, h.requestBodyLimit())
+		if writeIfBodyTooLarge(w, r, err) {
 			return
 		}
 		h.writeRPCError(w, nil, -32700, "parse error")
@@ -2646,7 +2645,9 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/approve")
 		id = strings.TrimSuffix(id, "/")
 		var req ApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if req.CreateRule != nil {
 			if err := validateRuleInput(*req.CreateRule); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -2705,7 +2706,9 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/deny")
 		id = strings.TrimSuffix(id, "/")
 		var req DenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if req.CreateRule != nil {
 			if err := validateRuleInput(*req.CreateRule); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -4815,8 +4818,7 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req invocation.CreateSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeError(w, http.StatusBadRequest, "invalid json")
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	agentID := auth.AgentIDFromContext(r.Context())
@@ -5053,7 +5055,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/approve"), "/")
 		var req PlanApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -5069,7 +5073,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/deny"), "/")
 		var req PlanDenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -5085,7 +5091,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/revise"), "/")
 		var req PlanReviseRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if strings.TrimSpace(req.Feedback) == "" {
 			writeError(w, http.StatusBadRequest, "feedback is required")
 			return
