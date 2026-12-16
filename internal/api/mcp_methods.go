@@ -45,9 +45,9 @@ const (
 // results of earlier requests. Atryum's initialize result advertises only the
 // tools capability, so a client that follows the spec never sends these.
 var mcpForwardedMethods = map[string]bool{
-	"ping":                              true,
-	"notifications/cancelled":           true,
-	"notifications/progress":            true,
+	"ping":                             true,
+	"notifications/cancelled":          true,
+	"notifications/progress":           true,
 	"notifications/roots/list_changed": true,
 }
 
