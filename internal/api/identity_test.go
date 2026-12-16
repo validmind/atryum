@@ -24,6 +24,8 @@ type identityRig struct {
 	keys    *store.APIKeysRepo
 	agents  *store.AgentsRepo
 	db      *sql.DB
+	managed *stubManagedAgentsAdmin
+	api     *Handler
 }
 
 func newIdentityRig(t *testing.T) *identityRig {
@@ -596,9 +598,10 @@ func newManagedAgentsIdentityRig(t *testing.T, claudeID string) (*identityRig, *
 	h.SetIdentityStores(users, members, keys)
 	h.SetAgentKeyResolver(NewAgentKeyResolver(keys, agents))
 	h.SetAuthz(nil, NewUserProvisioner(users))
-	h.SetManagedAgents(&stubManagedAgentsAdmin{})
+	managed := &stubManagedAgentsAdmin{}
+	h.SetManagedAgents(managed)
 	h.SetManagedAgentBindings(bindings)
-	r := &identityRig{t: t, rig: rig, h: h.Routes(), users: users, members: members, keys: keys, agents: agents, db: db}
+	r := &identityRig{t: t, rig: rig, h: h.Routes(), users: users, members: members, keys: keys, agents: agents, db: db, managed: managed, api: h}
 
 	w := r.do(http.MethodPost, "/api/v1/agents", r.token("admin-1", true),
 		`{"name":"Victim","enabled":true,"claude_managed_agents":[{"claude_agent_id":"`+claudeID+`"}]}`)
@@ -721,10 +724,11 @@ func TestOnlyAdminsForceConnectAClaudeManagedAgent(t *testing.T) {
 	if got := boundAgent(t, bindings, r.agents, claudeID); got != victim {
 		t.Fatalf("%s now bound to %s, want %s", claudeID, got, victim)
 	}
-	// Without force, a member gets the conflict, as before.
+	// Without force a member can't connect one either: only admins connect
+	// Claude Managed Agents.
 	noForce := strings.Replace(body, `,"force_claude_managed_agent_connect":true`, "", 1)
-	if w := r.do(http.MethodPost, "/api/v1/agents", r.token("member-1", false), noForce); w.Code != http.StatusConflict {
-		t.Fatalf("member connect without force should be 409, got %d %s", w.Code, w.Body.String())
+	if w := r.do(http.MethodPost, "/api/v1/agents", r.token("member-1", false), noForce); w.Code != http.StatusForbidden {
+		t.Fatalf("member connect without force should be 403, got %d %s", w.Code, w.Body.String())
 	}
 
 	w := r.do(http.MethodPost, "/api/v1/agents", r.token("admin-1", true), body)
