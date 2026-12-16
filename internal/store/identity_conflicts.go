@@ -8,8 +8,8 @@ import (
 
 // IdentityConflict is an identity that one agent has as an alias while a
 // Claude Managed Agent binding gives it to another. Atryum resolves an
-// identity by alias before binding, so the alias holder gets its calls, under
-// its rules and charter.
+// identity by binding before alias, so the alias does nothing, but each
+// identity should name one agent.
 type IdentityConflict struct {
 	Identity     string
 	AliasAgent   AgentRecord

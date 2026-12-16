@@ -645,9 +645,9 @@ func toStoreManagedAgentBindings(agentCUID string, bindings []OperatorManagedAge
 
 // agentIDConflict returns the first of agentIDs that already names another
 // agent, as one of its aliases or as the Claude Managed Agent bound to it,
-// and that agent's name. Agents resolve by alias before binding, so an alias
-// on a bound Claude agent ID would take over that agent's calls, rules and
-// charter.
+// and that agent's name. A binding wins over an alias when Atryum resolves
+// an agent, so such an alias would do nothing; it is refused so that each ID
+// names one agent.
 func (h *Handler) agentIDConflict(ctx context.Context, excludeID string, agentIDs []string) (conflictID, ownerName string, err error) {
 	conflictID, ownerName, err = h.agentsRepo.CheckAgentIDConflict(ctx, excludeID, agentIDs)
 	if err != nil || conflictID != "" || h.managedAgentBindings == nil {
@@ -709,9 +709,9 @@ func (h *Handler) claimManagedAgentBindings(ctx context.Context, agentCUID strin
 	if h.managedAgents == nil {
 		return nil, fmt.Errorf("managed agents bridge not configured (set [managed_agents].api_key)")
 	}
-	// An alias wins over a binding when Atryum resolves an agent, so a Claude
-	// agent ID another agent has as an alias can't be bound here unless force
-	// (admin only) takes the alias off that agent. The returned IDs are the
+	// A Claude agent ID another agent has as an alias can't be bound here
+	// unless force (admin only) takes the alias off that agent, so each ID
+	// names one agent. The returned IDs are the
 	// ones to drop; the caller does that once its own writes have succeeded,
 	// so a failed write doesn't leave the other agent without its aliases.
 	ids := make([]string, 0, len(bindings))
@@ -1834,9 +1834,9 @@ func newAgentRulesResponse(agentID, server, tool string) AgentRulesResponse {
 // agents.id that rules are scoped by. It mirrors the lookup order of the
 // enforcement path (agentsLookupAdapter in pkg/atryum): key-authenticated
 // agents carry agents.id itself as their identity, so the primary key is
-// tried before the legacy agent_ids alias list. Keeping both paths in step
-// matters because this one feeds the advisory /agent/rules response and the
-// MCP tools/list policy annotations; if they diverged an agent would be told
+// tried first, then a Claude Managed Agent binding, then the legacy agent_ids
+// alias list. Keeping both paths in step matters because this one feeds the
+// advisory /agent/rules response and the MCP tools/list policy annotations; if they diverged an agent would be told
 // one disposition and enforced another.
 func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string) string {
 	if h.agentsRepo == nil {
@@ -1845,6 +1845,13 @@ func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string
 	if agentID != "" {
 		if rec, err := h.agentsRepo.Get(ctx, agentID); err == nil && rec.ID != "" {
 			return rec.ID
+		}
+		if h.managedAgentBindings != nil {
+			if binding, err := h.managedAgentBindings.GetByClaudeAgentID(ctx, "", agentID); err == nil {
+				if rec, err := h.agentsRepo.Get(ctx, binding.AgentCUID); err == nil && rec.ID != "" {
+					return rec.ID
+				}
+			}
 		}
 		if rec, err := h.agentsRepo.GetByAgentID(ctx, agentID); err == nil {
 			return rec.ID
@@ -4115,6 +4122,20 @@ func (h *Handler) operatorAgentDetail(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, status, "agent not found")
 			return
+		}
+		// Deleting an agent drops its Claude Managed Agent bindings with it,
+		// which disconnects them as a PATCH that removes them would, so it is
+		// an admin's call too.
+		if h.managedAgentBindings != nil && !h.isAdmin(r) {
+			bound, err := h.managedAgentBindings.ListByAgent(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to check Claude Managed Agent bindings")
+				return
+			}
+			if len(bound) > 0 {
+				writeError(w, http.StatusForbidden, errManagedAgentsAdminOnly)
+				return
+			}
 		}
 		if record.VMOrganizationCUID != "" {
 			writeError(w, http.StatusConflict, "synced agents are managed by ValidMind; change the org or record type in settings to remove them")

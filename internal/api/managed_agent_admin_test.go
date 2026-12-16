@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/pkg/authz"
 )
 
@@ -183,5 +186,113 @@ func TestAdminConnectsAnUnboundClaudeManagedAgent(t *testing.T) {
 	}
 	if got := boundAgent(t, bindings, r.agents, unboundClaudeID); got != created {
 		t.Fatalf("%s is bound to %s, want %s", unboundClaudeID, got, created)
+	}
+}
+
+// memberAgentBoundByAdmin creates an agent as a member and has an admin bind
+// it to claudeID. Members may edit (and delete) their agents.
+func memberAgentBoundByAdmin(t *testing.T, r *identityRig, claudeID string) string {
+	t.Helper()
+	letAgentMembersEdit(r)
+	w := r.do(http.MethodPost, "/api/v1/agents", r.token("member-1", false), `{"name":"Mine","enabled":true}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("member create: %d %s", w.Code, w.Body.String())
+	}
+	mine := decode[OperatorAgent](t, w).CUID
+	if w = r.do(http.MethodPatch, "/api/v1/agents/"+mine, r.token("admin-1", true), `{"claude_managed_agents":[{"claude_agent_id":"`+claudeID+`"}]}`); w.Code != http.StatusOK {
+		t.Fatalf("admin binds the member's agent: %d %s", w.Code, w.Body.String())
+	}
+	r.managed.claims, r.managed.releases = nil, nil
+	return mine
+}
+
+func TestMemberCannotDeleteAnAgentWithClaudeManagedAgents(t *testing.T) {
+	const boundID = "agent_01mine"
+	r, bindings, _ := newManagedAgentsIdentityRig(t, "agent_01victim")
+	mine := memberAgentBoundByAdmin(t, r, boundID)
+
+	w := r.do(http.MethodDelete, "/api/v1/agents/"+mine, r.token("member-1", false), "")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), errManagedAgentsAdminOnly) {
+		t.Fatalf("member DELETE of an agent with bindings should be 403 %q, got %d %s", errManagedAgentsAdminOnly, w.Code, w.Body.String())
+	}
+	if n := len(r.managed.claims) + len(r.managed.releases); n != 0 {
+		t.Fatalf("member DELETE made %d call(s) to Anthropic: claims %+v releases %+v", n, r.managed.claims, r.managed.releases)
+	}
+	if _, err := r.agents.Get(context.Background(), mine); err != nil {
+		t.Fatalf("a refused DELETE removed the agent: %v", err)
+	}
+	if got := boundAgent(t, bindings, r.agents, boundID); got != mine {
+		t.Fatalf("%s is bound to %s, want %s", boundID, got, mine)
+	}
+}
+
+func TestAdminDeletesAnAgentWithClaudeManagedAgents(t *testing.T) {
+	const boundID = "agent_01mine"
+	r, _, _ := newManagedAgentsIdentityRig(t, "agent_01victim")
+	mine := memberAgentBoundByAdmin(t, r, boundID)
+
+	if w := r.do(http.MethodDelete, "/api/v1/agents/"+mine, r.token("admin-1", true), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE of an agent with bindings: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := r.agents.Get(context.Background(), mine); err == nil {
+		t.Fatal("admin DELETE left the agent")
+	}
+	assertNotBound(t, r, boundID)
+}
+
+func TestMemberDeletesAnAgentWithoutClaudeManagedAgents(t *testing.T) {
+	r, _, _ := newManagedAgentsIdentityRig(t, "agent_01victim")
+	letAgentMembersEdit(r)
+	member := r.token("member-1", false)
+	w := r.do(http.MethodPost, "/api/v1/agents", member, `{"name":"Mine","enabled":true}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("member create: %d %s", w.Code, w.Body.String())
+	}
+	mine := decode[OperatorAgent](t, w).CUID
+
+	if w = r.do(http.MethodDelete, "/api/v1/agents/"+mine, member, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("member DELETE of an agent without bindings: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := r.agents.Get(context.Background(), mine); err == nil {
+		t.Fatal("member DELETE left the agent")
+	}
+}
+
+// The conflict checks run before the write, so a member can add a Claude agent
+// ID as an alias while an admin's connect of the same ID is waiting on
+// Anthropic, and both succeed. The binding must still decide which agent the
+// ID resolves to.
+func TestABindingWinsOverAnAliasAddedDuringConnect(t *testing.T) {
+	const claudeID = "agent_01payments"
+	r, _, _ := newManagedAgentsIdentityRig(t, "agent_01victim")
+	member := r.token("member-1", false)
+	admin := r.token("admin-1", true)
+
+	claiming, resume := make(chan struct{}), make(chan struct{})
+	r.managed.onClaim = func(req managedagents.AgentClaimRequest) {
+		if req.ClaudeAgentID == claudeID {
+			close(claiming)
+			<-resume
+		}
+	}
+	adminDone := make(chan *httptest.ResponseRecorder)
+	go func() {
+		adminDone <- r.do(http.MethodPost, "/api/v1/agents", admin,
+			`{"name":"Payments bot","enabled":true,"claude_managed_agents":[{"claude_agent_id":"`+claudeID+`"}]}`)
+	}()
+	<-claiming
+	w := r.do(http.MethodPost, "/api/v1/agents", member, `{"name":"Mine","enabled":true,"agent_ids":["`+claudeID+`"]}`)
+	close(resume)
+	adminW := <-adminDone
+	if adminW.Code != http.StatusCreated {
+		t.Fatalf("admin connect: %d %s", adminW.Code, adminW.Body.String())
+	}
+	if w.Code != http.StatusCreated {
+		t.Skipf("the member's alias was refused (%d), so there is no race to resolve", w.Code)
+	}
+	payments := decode[OperatorAgent](t, adminW).CUID
+
+	if got := r.api.resolveAgentRecordForRules(context.Background(), claudeID); got != payments {
+		t.Fatalf("%s resolves to %s, want the agent it is bound to (%s), not the member's alias", claudeID, got, payments)
 	}
 }
