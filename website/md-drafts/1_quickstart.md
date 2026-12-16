@@ -18,6 +18,8 @@ curl -fsSL https://github.com/validmind/atryum/raw/main/install_atryum.sh | bash
 
 The install script downloads the latest Atryum release and selects the correct binary for your operating system and CPU architecture. Supported platforms are [Linux](https://www.kernel.org/) and [macOS](https://www.apple.com/macos/), each on `amd64` (`x86_64`) or `arm64` (`aarch64`).
 
+Before it makes the binary executable, the script checks its SHA-256 against the `SHA256SUMS` file published with the release, using `sha256sum` or, on macOS, `shasum -a 256`. If the checksum is missing or doesn't match, the script stops with an error and deletes the download.
+
 [Microsoft Windows](https://www.microsoft.com/windows/) is not supported natively — use [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/) as a workaround. Alternatively, clone the [repository](https://github.com/validmind/atryum) and run Atryum with [Docker](https://www.docker.com/) — refer to the repository [README](https://github.com/validmind/atryum/blob/main/README.md#running) for [Docker Compose](https://docs.docker.com/compose/) setup.
 
 ### Set up Atryum test server
