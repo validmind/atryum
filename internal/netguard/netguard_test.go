@@ -204,7 +204,7 @@ func TestDialErrorIsNotHiddenByALaterRefusal(t *testing.T) {
 	ln.Close() // nothing listens: the dial fails with connection refused
 	withFakeNet(t, map[string]string{}, map[string]string{"93.184.216.34:" + port: "127.0.0.1:" + port})
 	prev := lookupIPAddr
-	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) { // withFakeNet restores it
 		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("10.0.0.1")}}, nil
 	}
 	defer func() { lookupIPAddr = prev }()
@@ -236,5 +236,55 @@ func TestTransportErrorKeepsRefusalsAndHidesTheRest(t *testing.T) {
 	got := TransportError(broken, "the token endpoint")
 	if got.Error() != "could not reach the token endpoint" {
 		t.Fatalf("want a fixed message, got %v", got)
+	}
+}
+
+// PublicOnly trusts no host: the registered one is refused on loopback, and
+// the refusal says only public addresses are reached.
+func TestPublicOnlyClientIgnoresTheRegisteredHost(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	_, err := PublicOnly.Client(HostOf(server.URL), 5*time.Second).Get(server.URL)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "loopback address" || !strings.Contains(err.Error(), "only public addresses are reached") {
+		t.Fatalf("want a public-only loopback refusal, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("server got %d request(s), want 0", hits.Load())
+	}
+}
+
+func TestUpstreamTransport(t *testing.T) {
+	if RegisteredHost.UpstreamTransport() != nil {
+		t.Fatal("RegisteredHost must keep the default transport")
+	}
+	tr, ok := PublicOnly.UpstreamTransport().(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatalf("PublicOnly transport = %#v, want a guarded dialer and no proxy", tr)
+	}
+	// A name that resolves to a public address and then to a private one
+	// (DNS rebinding) is refused on the second connection.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	answers := []string{"93.184.216.34", "10.0.0.5"}
+	var n atomic.Int64
+	withFakeNet(t, nil, map[string]string{"93.184.216.34:" + port: local, "10.0.0.5:" + port: local})
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) { // withFakeNet restores it
+		return []net.IPAddr{{IP: net.ParseIP(answers[min(int(n.Add(1))-1, 1)])}}, nil
+	}
+	tr.DisableKeepAlives = true
+	client := &http.Client{Transport: tr}
+	resp, err := client.Get("http://rebind.example.com:" + port)
+	if err != nil {
+		t.Fatalf("first connection, public answer: %v", err)
+	}
+	resp.Body.Close()
+	_, err = client.Get("http://rebind.example.com:" + port)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "private address" {
+		t.Fatalf("second connection, private answer: want a refusal, got %v", err)
 	}
 }

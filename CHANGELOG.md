@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `WithPublicUpstreamsOnly` lets an embedding program guard every connection
+  Atryum makes for an HTTP upstream. A program whose upstreams are registered
+  by people it doesn't trust with its network (a hosted service where each
+  customer's admin adds MCP servers by URL) could otherwise be made to call an
+  internal address and hand its reply to an agent (SSRF). With the option,
+  initialize, tools/list, tools/call, forwarded MCP methods, redirects, the
+  server test, and OAuth discovery, client registration and token exchange
+  and refresh reach only public addresses: the upstream's own host is not
+  trusted, and the cloud metadata address is always refused. Each address is
+  checked when the connection is dialed, so DNS rebinding can't get around
+  it, and these connections ignore HTTP proxy settings. A refused call fails
+  before connecting, with an error naming the host, address and reason.
+  Stdio upstreams aren't covered. Without the option, nothing changes.
+
 - OAuth discovery for an HTTP upstream no longer reaches internal addresses
   that the upstream chose. An upstream could list an internal URL as its
   authorization server, protected-resource metadata, registration endpoint
