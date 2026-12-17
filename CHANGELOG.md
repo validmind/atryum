@@ -35,7 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `chown -R 65532:65532 <volume path>`, or Atryum fails to start (permission
   denied on its database or operator token file). A bind-mounted
   `atryum.toml` must be readable by UID 65532 (mode 0644, or owned by 65532).
-  On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the image.
+  On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the image. The
+  Kubernetes example (`examples/kubernetes`) now mounts its config Secret
+  with mode 0444 instead of 0400, so the image's user can read it.
 - Dependencies with known vulnerabilities that Atryum's code calls are
   upgraded: `golang.org/x/net` v0.64.0, `golang.org/x/text` v0.44.0,
   `go.opentelemetry.io/otel` (and `sdk`, `trace`, the OTLP trace exporters)
