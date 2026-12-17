@@ -220,6 +220,7 @@ func TestOAuthDCRWithReturnedSecretStillSendsVerifier(t *testing.T) {
 
 	upstream := mcp.Upstream{
 		Mode:              mcp.UpstreamModeHTTP,
+		BaseURL:           tokenServer.URL + "/mcp",
 		OAuthTokenURL:     tokenServer.URL + "/token",
 		OAuthClientID:     "cid",
 		OAuthClientSecret: "shh",

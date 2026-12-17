@@ -24,6 +24,7 @@
           <li><a href="#add-local-mcp-servers-stdio">Add local MCP servers (stdio)</a></li>
           <li><a href="#add-http-mcp-servers-with-bearer-tokens">Add HTTP MCP servers with bearer tokens</a></li>
           <li><a href="#add-oauth-protected-mcp-servers">Add OAuth-protected MCP servers</a></li>
+          <li class="docs-toc-h3"><a href="#where-atryum-connects-during-oauth">Where Atryum connects during OAuth</a></li>
           <li class="docs-toc-h3"><a href="#use-manual-oauth-registration">Use manual OAuth registration</a></li>
           <li><a href="#edit-or-remove-mcp-servers">Edit or remove MCP servers</a></li>
           <li class="docs-toc-h3"><a href="#edit-mcp-servers">Edit MCP servers</a></li>
@@ -73,6 +74,16 @@
         <ol><li>In Atryum, click <strong>Servers</strong> in the left sidebar.</li><li>Click <strong>New Server</strong>.</li><li>Provide the server details:<ul><li><strong>Name</strong> — A short label for the server, used in MCP proxy URLs (<code>/mcp/&lt;name&gt;</code>) and rule scoping.</li><li><strong>Mode</strong> — Select <code>HTTP</code>.</li><li><strong>Base URL</strong> — The upstream MCP server URL.</li><li>(Optional) <strong>Timeout (seconds)</strong> — Maximum time Atryum waits for upstream responses. Defaults to <code>30</code>.</li><li><strong>Bearer Token</strong> — Leave blank. OAuth servers authenticate through <strong>Connect</strong>, not a static token. (<a href="#add-http-mcp-servers-with-bearer-tokens">Add HTTP MCP servers with bearer tokens</a>)</li></ul></li><li>Make sure that <strong>Enabled</strong> is checked, then click <strong>Create Server</strong>.</li><li>After you click <strong>Create Server</strong>, Atryum detects the authorization server and shows <strong>Connect</strong> (or <strong>Reconnect</strong> if credentials have expired). <strong>Connect</strong> is not available on server creation — it appears only after the server is saved.<br><p>Click <strong>Connect</strong> and complete the browser authorization flow.</p></li><li>After authorization succeeds, confirm that the server's <span style="font-variant: small-caps;">connection</span> and <span style="font-variant: small-caps;">auth</span> columns both show as <span style="font-variant: small-caps;"><code>ready</code></span>.<br><p>A successful <strong>Connect</strong> sets both — you do not need to click <strong>Test</strong> separately.</p></li><li>Point your coding agent at Atryum's MCP proxy for this server: <code>http://&lt;atryum-host-and-port&gt;/mcp/&lt;server_name&gt;</code>.</li></ol>
 
         <aside class="docs-callout"><p>For agent setup, refer to <a href="2_connect-agents.html#connect-other-coding-agents">Connect agents</a>.</p></aside>
+
+        <h3 id="where-atryum-connects-during-oauth">Where Atryum connects during OAuth</h3>
+
+        <p>To find the authorization server, register a client and get tokens, Atryum follows the URLs that the MCP server publishes. It trusts the host in the <strong>Base URL</strong> you entered, on any port, even when it's an internal address. Every other host must resolve to a public address:</p>
+
+        <ul><li>Atryum doesn't connect to a URL on another host that resolves to a loopback, private (<code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>, <code>fc00::/7</code>), link-local, shared (<code>100.64.0.0/10</code>), reserved, multicast or unspecified address. A NAT64 or 6to4 address counts as the IPv4 address it carries.</li><li>Atryum never connects to the cloud metadata address (<code>169.254.169.254</code>, <code>fd00:ec2::254</code>), even as the server's own host.</li><li>During discovery, client registration and token requests, Atryum doesn't follow redirects. Calls to the MCP server follow redirects only within the server's own host, and never from <code>https</code> to <code>http</code>.</li><li>These requests connect directly, not through an HTTP proxy.</li></ul>
+
+        <aside class="docs-callout"><p>Trust is by host name. Whoever controls the DNS for the server's host name can point it at an internal address, and Atryum then reaches any port there for discovery, client registration, token requests and same-host redirects on tool calls. Only add MCP servers whose host name you trust.</p></aside>
+
+        <p>When <strong>Connect</strong> fails for this reason, the error names the refused host and address. If your authorization server runs on an internal host other than the MCP server's, put both on the same host name.</p>
 
         <h3 id="use-manual-oauth-registration">Use manual OAuth registration</h3>
 
