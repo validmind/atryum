@@ -266,6 +266,7 @@ type stubManagedAgentsAdmin struct {
 	sessions []managedagents.SessionRegistration
 	deleted  string
 	cleared  bool
+	claims   []managedagents.AgentClaimRequest
 }
 
 func (s *stubManagedAgentsAdmin) RegisterSession(_ context.Context, req managedagents.RegisterSessionRequest) (managedagents.SessionRegistration, error) {
@@ -308,6 +309,7 @@ func (s *stubManagedAgentsAdmin) ListAgents(context.Context, managedagents.ListA
 }
 
 func (s *stubManagedAgentsAdmin) ClaimAgent(_ context.Context, req managedagents.AgentClaimRequest) (managedagents.AgentInfo, error) {
+	s.claims = append(s.claims, req)
 	if s.err != nil {
 		return managedagents.AgentInfo{}, s.err
 	}

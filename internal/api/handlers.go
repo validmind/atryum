@@ -677,6 +677,31 @@ func (h *Handler) agentIDConflict(ctx context.Context, excludeID string, agentID
 	return "", "", nil
 }
 
+// errManagedAgentsAdminOnly is the 403 for a non-admin who sends Claude
+// Managed Agent bindings to add, change or remove. Connecting one writes
+// Atryum's ownership metadata to the remote agent with the org's Anthropic
+// credential and puts its tool calls under the agent's charter; disconnecting
+// one releases it. Both are an admin's call.
+const errManagedAgentsAdminOnly = "only an admin can connect or disconnect a Claude Managed Agent"
+
+// sameManagedAgentBindings says whether a and b bind the same Claude Managed
+// Agents (account and Claude agent ID), in any order.
+func sameManagedAgentBindings(a, b []store.ManagedAgentBinding) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, binding := range a {
+		set[binding.Account+"\x00"+binding.ClaudeAgentID] = true
+	}
+	for _, binding := range b {
+		if !set[binding.Account+"\x00"+binding.ClaudeAgentID] {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) claimManagedAgentBindings(ctx context.Context, agentCUID string, bindings []store.ManagedAgentBinding, force bool) ([]string, error) {
 	if len(bindings) == 0 {
 		return nil, nil
@@ -3771,6 +3796,10 @@ func (h *Handler) operatorAgents(w http.ResponseWriter, r *http.Request) {
 		if req.ForceClaudeManagedAgentConnect && !h.can(w, r, authz.ActionAdmin, authz.Resource{}) {
 			return
 		}
+		if len(req.ClaudeManagedAgents) > 0 && !h.isAdmin(r) {
+			writeError(w, http.StatusForbidden, errManagedAgentsAdminOnly)
+			return
+		}
 		if len(req.AgentIDs) > 0 {
 			if conflictID, ownerName, err := h.agentIDConflict(r.Context(), "", req.AgentIDs); err != nil {
 				writeError(w, http.StatusInternalServerError, "failed to check agent ID conflicts")
@@ -3977,12 +4006,23 @@ func (h *Handler) operatorAgentDetail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			bindings = toStoreManagedAgentBindings(id, *req.ClaudeManagedAgents)
-			dropAliases, err = h.claimManagedAgentBindings(r.Context(), id, bindings, req.ForceClaudeManagedAgentConnect)
-			if err != nil {
-				h.writeManagedAgentClaimError(w, r, err)
-				return
+			if !h.isAdmin(r) {
+				// A member may send back the bindings the agent has (a client
+				// that reads the agent and writes it back does); they are
+				// left as they are, with no claim on the remote agents.
+				if !sameManagedAgentBindings(beforeBindings, bindings) {
+					writeError(w, http.StatusForbidden, errManagedAgentsAdminOnly)
+					return
+				}
+				bindings = nil
+			} else {
+				dropAliases, err = h.claimManagedAgentBindings(r.Context(), id, bindings, req.ForceClaudeManagedAgentConnect)
+				if err != nil {
+					h.writeManagedAgentClaimError(w, r, err)
+					return
+				}
+				managedBindingsTouched = true
 			}
-			managedBindingsTouched = true
 		}
 		cleanupNewClaims := func() {
 			if managedBindingsTouched {
