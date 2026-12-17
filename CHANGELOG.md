@@ -61,6 +61,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
+- A Claude Managed Agents tool-use event replayed with its kind changed
+  (`agent.tool_use` vs `agent.custom_tool_use`) is now a conflict, like a
+  replay with a changed tool or input, and is ignored. Before, Atryum took it
+  as the same call and answered Claude with the other kind's confirmation
+  (`user.custom_tool_result` instead of `user.tool_confirmation`, or the
+  reverse). The decision itself was never affected. The reply always uses the
+  kind first recorded for the event; a call whose kind record is missing
+  (its kind write failed after the call was submitted) has nothing to compare
+  and is handled as before.
 
 ### Fixed
 
