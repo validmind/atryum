@@ -1,12 +1,14 @@
 package api
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The default limits, spelled out so a change to them is a visible test edit.
@@ -85,8 +87,33 @@ func bodyRoutes() []bodyRoute {
 	}
 }
 
+// deciderBodyRoutes are the routes an embedder with an external decider
+// (Agent Authority) mounts, with their limits.
+func deciderBodyRoutes() []bodyRoute {
+	var routes []bodyRoute
+	for _, route := range bodyRoutes() {
+		switch route.path {
+		case "/api/v1/external/plans", "/api/v1/rules":
+			continue // not mounted in decider mode
+		}
+		routes = append(routes, route)
+	}
+	return append(routes, bodyRoute{name: "agent session", method: http.MethodPost, path: "/api/v1/external/sessions",
+		prefix: `{"agent_id":"`, suffix: `"}`,
+		limit: testAPILimit, readsAll: true})
+}
+
 func bodyLimitHandler() http.Handler {
+	return newBodyLimitHandler(false)
+}
+
+// newBodyLimitHandler builds the routes with an embedder route, in decider
+// mode (UseExternalDecider, as Agent Authority runs Atryum) or not.
+func newBodyLimitHandler(decider bool) http.Handler {
 	h := NewHandler(&stubService{}, stubServerService{}, nil, &stubRulesRepo{}, nil, nil, nil, nil, nil, nil)
+	if decider {
+		h.UseExternalDecider()
+	}
 	h.AddExtraRoutes(func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /hooks/embedder", func(w http.ResponseWriter, r *http.Request) {
 			if _, err := io.ReadAll(r.Body); err != nil {
@@ -125,8 +152,17 @@ func lengthMode(declared bool) string {
 }
 
 func TestRequestBodyOverLimitIsRefusedWith413(t *testing.T) {
-	handler := bodyLimitHandler()
-	for _, route := range bodyRoutes() {
+	testOverLimit(t, bodyLimitHandler(), bodyRoutes())
+}
+
+// Decider mode builds its own mux; its routes have the same limits.
+func TestRequestBodyOverLimitIsRefusedWith413InDeciderMode(t *testing.T) {
+	testOverLimit(t, newBodyLimitHandler(true), deciderBodyRoutes())
+}
+
+func testOverLimit(t *testing.T, handler http.Handler, routes []bodyRoute) {
+	t.Helper()
+	for _, route := range routes {
 		for _, declared := range []bool{true, false} {
 			t.Run(route.name+"/"+lengthMode(declared), func(t *testing.T) {
 				size := route.limit + 1<<20
@@ -150,8 +186,16 @@ func TestRequestBodyOverLimitIsRefusedWith413(t *testing.T) {
 }
 
 func TestRequestBodyAtLimitIsAccepted(t *testing.T) {
-	handler := bodyLimitHandler()
-	for _, route := range bodyRoutes() {
+	testAtLimit(t, bodyLimitHandler(), bodyRoutes())
+}
+
+func TestRequestBodyAtLimitIsAcceptedInDeciderMode(t *testing.T) {
+	testAtLimit(t, newBodyLimitHandler(true), deciderBodyRoutes())
+}
+
+func testAtLimit(t *testing.T, handler http.Handler, routes []bodyRoute) {
+	t.Helper()
+	for _, route := range routes {
 		for _, declared := range []bool{true, false} {
 			t.Run(route.name+"/"+lengthMode(declared), func(t *testing.T) {
 				rec, body := sendBody(t, handler, route, route.limit, declared)
@@ -202,5 +246,80 @@ func TestRequestBodyLimitLeavesBodilessRequestsAlone(t *testing.T) {
 	bodyLimitHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /healthz = %d", rec.Code)
+	}
+}
+
+// A chunked request goes through the 400-to-413 wrapper; a streaming
+// response (SSE) must still flush through it, event by event.
+func TestRequestBodyLimitStreamsThroughWrapper(t *testing.T) {
+	release := make(chan struct{})
+	served := make(chan string, 1)
+	h := NewHandler(&stubService{}, stubServerService{}, nil, &stubRulesRepo{}, nil, nil, nil, nil, nil, nil)
+	h.AddExtraRoutes(func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /hooks/stream", func(w http.ResponseWriter, r *http.Request) {
+			defer close(served)
+			if r.ContentLength != -1 {
+				served <- "request was not chunked"
+				return
+			}
+			if _, err := io.ReadAll(r.Body); err != nil {
+				served <- "read body: " + err.Error()
+				return
+			}
+			f, ok := w.(http.Flusher)
+			if !ok {
+				served <- "response writer is not an http.Flusher"
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: first\n\n")
+			f.Flush()
+			rc := http.NewResponseController(w)
+			if err := rc.Flush(); err != nil {
+				served <- "ResponseController.Flush: " + err.Error()
+				return
+			}
+			if err := rc.SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+				served <- "ResponseController.SetWriteDeadline: " + err.Error()
+				return
+			}
+			<-release // the client must read the event before we return
+		})
+	})
+	srv := httptest.NewServer(h.Routes())
+	defer srv.Close()
+
+	// io.NopCloser hides the length, so the client sends it chunked.
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/hooks/stream", io.NopCloser(strings.NewReader(`{"pad":"x"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	line := make(chan string, 1)
+	go func() {
+		l, _ := bufio.NewReader(resp.Body).ReadString('\n')
+		line <- l
+	}()
+	select {
+	case l := <-line:
+		close(release)
+		if l != "data: first\n" {
+			t.Fatalf("first line = %q", l)
+		}
+	case msg := <-served:
+		close(release)
+		t.Fatalf("handler returned before the client read the event: %s", msg)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the event did not reach the client before the handler returned")
+	}
+	if msg, ok := <-served; ok {
+		t.Fatal(msg)
 	}
 }
