@@ -84,3 +84,27 @@ func TestOperatorTokenBodyLimit(t *testing.T) {
 		})
 	}
 }
+
+// Lowering only the ceiling lowers the API limit in effect with it: the
+// reported limits are the ones requests get.
+func TestRequestBodyLimitsReportEffectiveAPILimit(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		maxBody, maxAPIBody       int64
+		wantCeiling, wantAPILimit int64
+	}{
+		{"only ceiling lowered", 512 << 10, 0, 512 << 10, 512 << 10},
+		{"api above ceiling", 1 << 20, 2 << 20, 1 << 20, 1 << 20},
+		{"both set", 10 << 20, 1 << 20, 10 << 20, 1 << 20},
+		{"defaults", 0, 0, testCeiling, testAPILimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(&stubService{}, stubServerService{}, nil, nil, nil, nil, nil, nil, nil, nil)
+			h.SetRequestBodyLimits(tc.maxBody, tc.maxAPIBody)
+			ceiling, api := h.RequestBodyLimits()
+			if ceiling != tc.wantCeiling || api != tc.wantAPILimit {
+				t.Fatalf("RequestBodyLimits() = (%d, %d), want (%d, %d)", ceiling, api, tc.wantCeiling, tc.wantAPILimit)
+			}
+		})
+	}
+}

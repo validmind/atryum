@@ -32,7 +32,8 @@ func (h *Handler) SetRequestBodyLimits(maxBody, maxAPIBody int64) {
 }
 
 // RequestBodyLimits returns the limits in effect: the ceiling and the
-// operator API's limit, defaults filled in.
+// operator API's limit, defaults filled in and the API limit capped at the
+// ceiling (which is applied first).
 func (h *Handler) RequestBodyLimits() (ceiling, api int64) {
 	return h.requestBodyLimit(), h.apiRequestBodyLimit()
 }
@@ -45,10 +46,11 @@ func (h *Handler) requestBodyLimit() int64 {
 }
 
 func (h *Handler) apiRequestBodyLimit() int64 {
+	limit := DefaultMaxAPIRequestBodyBytes
 	if h.maxAPIRequestBody > 0 {
-		return h.maxAPIRequestBody
+		limit = h.maxAPIRequestBody
 	}
-	return DefaultMaxAPIRequestBodyBytes
+	return min(limit, h.requestBodyLimit())
 }
 
 // limitBody refuses a request whose body is over max bytes with 413. A
