@@ -450,10 +450,11 @@ func (w *watcher) handleToolUse(ctx context.Context, evt RawEvent) bool {
 	// but not the event kind, which picks the reply shape (tool_confirmation
 	// or custom_tool_result). A replay of a known event with its kind changed
 	// is a conflict, like a changed tool or input, and keeps the kind first
-	// recorded. A call recorded without a kind (before kinds were persisted)
-	// counts as matching.
+	// recorded. A call with no kind record (its kind write failed after
+	// Submit) has nothing to compare and counts as matching.
 	// Failing to read the recorded kind is not "no kind": the event is held,
-	// like a failed Submit, and retried on replay.
+	// like a failed Submit (not advanced; a later event can move the cursor
+	// past it).
 	isCustom, known, err := w.recordedToolUseKind(ctx, eventID)
 	if err != nil {
 		w.log().Warn("read recorded tool-use kind failed", "tool_use_event_id", eventID, "error", err)

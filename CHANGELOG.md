@@ -40,8 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the same call and answered Claude with the other kind's confirmation
   (`user.custom_tool_result` instead of `user.tool_confirmation`, or the
   reverse). The decision itself was never affected. The reply always uses the
-  kind first recorded for the event; a call recorded before Atryum stored the
-  kind has nothing to compare and is handled as before.
+  kind first recorded for the event; a call whose kind record is missing
+  (its kind write failed after the call was submitted) has nothing to compare
+  and is handled as before.
 
 ### Fixed
 
