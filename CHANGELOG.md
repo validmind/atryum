@@ -43,7 +43,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with Go 1.27.5 (`go.mod` requires Go 1.27 and pins `toolchain go1.27.5`),
   which carries the standard-library fixes. `govulncheck ./...` now reports no
   called vulnerabilities and runs in CI on every Go change and weekly.
-
+- OAuth discovery for an HTTP upstream no longer reaches internal addresses
+  that the upstream chose. An upstream could list an internal URL as its
+  authorization server, protected-resource metadata, registration endpoint
+  or token endpoint, and Atryum fetched it when the server was saved and on
+  **Connect** (blind SSRF). Now the registered upstream's host (by name, any
+  port) is trusted whatever it resolves to; any other host must resolve to a
+  public address. Loopback, private, link-local, unique-local, shared
+  (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
+  refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
+  and the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  always, even as the upstream's own host. The address is checked when the
+  connection is made, so DNS rebinding can't get around it. Discovery,
+  client registration and token exchange and refresh don't follow redirects,
+  and connect directly rather than through an HTTP proxy. Calls to the
+  upstream follow redirects only within its own host, and never from
+  `https` to `http`. **Connect** names the
+  refused host in its error. An authorization server on another internal
+  host than the upstream's is now refused, including a token URL set by hand.
+- Errors from OAuth client registration and token exchange or refresh no
+  longer carry the remote server's reply. A registration or token endpoint on
+  an internal address of the registered host could otherwise be read back
+  through the **Connect** error (up to 400 bytes). Errors now show the HTTP
+  status and, when the reply is OAuth JSON, its `error` code (such as
+  `invalid_grant`); `error_description` and other text are left out. When
+  the endpoint can't be reached or answers with something that isn't HTTP,
+  the error says only that it couldn't reach the registration or token
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
