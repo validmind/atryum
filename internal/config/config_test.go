@@ -215,4 +215,12 @@ func TestLoadTrustedLoginHosts(t *testing.T) {
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "trusted_login_hosts") {
 		t.Errorf("a URL: want an error naming trusted_login_hosts, got %v", err)
 	}
+
+	// A bad env value names the env var, not a TOML key the file may not have.
+	write("[server]\n")
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "idp.internal.example-bank.com:443")
+	_, err = Load(path)
+	if err == nil || !strings.Contains(err.Error(), "ATRYUM_TRUSTED_LOGIN_HOSTS") || strings.Contains(err.Error(), "[server]") {
+		t.Errorf("a bad env value: want an error naming ATRYUM_TRUSTED_LOGIN_HOSTS only, got %v", err)
+	}
 }

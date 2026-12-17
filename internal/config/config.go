@@ -286,13 +286,13 @@ func Load(path string) (Config, error) {
 // applyTrustedLoginHosts lets ATRYUM_TRUSTED_LOGIN_HOSTS override
 // trusted_login_hosts, and normalizes the list (netguard.ParseHosts).
 func (c *ServerConfig) applyTrustedLoginHosts() error {
-	raw := strings.Join(c.TrustedLoginHosts, ",")
+	raw, source := strings.Join(c.TrustedLoginHosts, ","), "[server] trusted_login_hosts"
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_TRUSTED_LOGIN_HOSTS")); value != "" {
-		raw = value
+		raw, source = value, "ATRYUM_TRUSTED_LOGIN_HOSTS"
 	}
 	hosts, err := netguard.ParseHosts(raw)
 	if err != nil {
-		return fmt.Errorf("[server] trusted_login_hosts: %w", err)
+		return fmt.Errorf("%s: %w", source, err)
 	}
 	c.TrustedLoginHosts = hosts
 	return nil
