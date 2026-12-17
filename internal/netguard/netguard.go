@@ -185,6 +185,12 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 		return nil, err
 	}
 	host = normalizeHost(host)
+	if host == "" {
+		// A URL with a port and no host (http://:8080/) dials ":port", which
+		// connects to the local machine. Refuse it here rather than rely on
+		// the resolver failing for "".
+		return nil, &RefusedError{Host: addr, IP: "none", Reason: "no host", rule: g.rule}
+	}
 	trusted := g.rule != PublicOnly && g.trusted != "" && host == g.trusted
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {

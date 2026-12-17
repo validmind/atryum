@@ -98,6 +98,8 @@ func TestPublicUpstreamsOnlyRefusesInternalAddresses(t *testing.T) {
 	fakeNet(t, map[string]string{"localhost": "127.0.0.1", "mcp.internal.example-bank.com": "10.0.0.5"}, map[string]string{
 		"10.0.0.5:" + port:        canary.Listener.Addr().String(),
 		"169.254.169.254:" + port: canary.Listener.Addr().String(),
+		"0.0.0.0:" + port:         canary.Listener.Addr().String(),
+		"[::]:" + port:            canary.Listener.Addr().String(),
 	})
 	client := buildOptions([]Option{WithPublicUpstreamsOnly()}).upstreamClient()
 
@@ -107,6 +109,9 @@ func TestPublicUpstreamsOnlyRefusesInternalAddresses(t *testing.T) {
 		{"cloud metadata", "http://169.254.169.254:" + port, "cloud metadata address"},
 		{"name resolving to loopback", "http://localhost:" + port, "loopback address"},
 		{"name resolving to a private address", "http://mcp.internal.example-bank.com:" + port, "private address"},
+		{"port without a host", "http://:" + port + "/mcp", "no host"},
+		{"unspecified IPv6", "http://[::]:" + port + "/", "unspecified address"},
+		{"unspecified IPv4", "http://0.0.0.0:" + port + "/", "unspecified address"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

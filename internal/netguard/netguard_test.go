@@ -288,3 +288,21 @@ func TestUpstreamTransport(t *testing.T) {
 		t.Fatalf("second connection, private answer: want a refusal, got %v", err)
 	}
 }
+
+// A URL with a port and no host (http://:8080/) dials ":8080", which the
+// system would connect to on the local machine. It is refused by rule, not
+// left to the resolver: here a resolver that answers for "" with a public
+// address still doesn't get it dialed.
+func TestEmptyHostIsRefused(t *testing.T) {
+	dials := withFakeNet(t, map[string]string{"": "93.184.216.34"}, map[string]string{"93.184.216.34:8080": "127.0.0.1:1"})
+	for _, c := range []*http.Client{PublicOnly.Client("", 5*time.Second), {Transport: PublicOnly.UpstreamTransport()}, Client("", 5*time.Second)} {
+		_, err := c.Get("http://:8080/mcp")
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Reason != "no host" {
+			t.Fatalf("want a no-host refusal, got %v", err)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("dialed %d time(s), want 0", dials.Load())
+	}
+}
