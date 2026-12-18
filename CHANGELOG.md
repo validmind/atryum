@@ -75,6 +75,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the endpoint can't be reached or answers with something that isn't HTTP,
   the error says only that it couldn't reach the registration or token
   endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+- Request bodies have a size limit. Before, Atryum read and decoded a request
+  body of any size, so one oversized MCP or API request could exhaust the
+  gateway's memory and take it down for every agent and reviewer. A body over
+  the limit is now refused with 413 before it is read into memory (on
+  `/mcp/{server}`, as a JSON-RPC error). The ceiling, which is also the limit
+  of the agent routes that carry tool arguments and results (`/mcp/{server}`,
+  `/api/v1/invocations`, `/api/v1/external/invocations`), defaults to 10 MiB
+  and is set with `[server] max_request_body_bytes` or
+  `ATRYUM_MAX_REQUEST_BODY_BYTES`. The operator, review and agent-management
+  API defaults to 1 MiB, set with `[server] max_api_request_body_bytes` or
+  `ATRYUM_MAX_API_REQUEST_BODY_BYTES`.
+  Approving or denying an invocation, approving, denying or revising a plan,
+  and creating a session still accept an empty body, but a body they can't
+  read now stops the request (413 over the limit, 400 if it isn't JSON)
+  instead of carrying on without it, for example approving without the
+  requested `create_rule`.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
