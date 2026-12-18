@@ -85,6 +85,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
+- Deleting an agent that has Claude Managed Agents connected is admin-only
+  too, since it disconnects them. Where an embedding program's authorizer
+  lets members delete agents, a member's `DELETE /api/v1/agents/{id}` on such
+  an agent gets the same 403, before anything is changed. Agents with none
+  connected are unchanged.
+- A Claude Managed Agent's binding now decides which Atryum agent its calls
+  belong to, ahead of any agent's aliases (`agent_ids`). Before, an alias on
+  a bound Claude agent ID won, and the API's conflict checks, which run before
+  the write, could let a member add such an alias while an admin's connect
+  was in progress. The startup warning for an identity that is one agent's
+  alias and another's binding now says the calls go to the bound agent.
 
 ### Fixed
 
