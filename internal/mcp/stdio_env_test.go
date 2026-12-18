@@ -185,7 +185,7 @@ func TestStdioEnvConfiguredOverridesBaseline(t *testing.T) {
 		}
 		return "", false
 	}
-	env, refused := stdioEnvFrom(lookup, map[string]string{"HOME": "/srv/mcp"})
+	env, refused := stdioEnvFrom(lookup, map[string]string{"HOME": "/srv/mcp"}, false)
 	if len(refused) != 0 {
 		t.Fatalf("refused = %v", refused)
 	}
@@ -197,5 +197,34 @@ func TestStdioEnvConfiguredOverridesBaseline(t *testing.T) {
 	}
 	if strings.Join(homes, ",") != "HOME=/srv/mcp" {
 		t.Fatalf("HOME entries = %v, want one, the configured value", homes)
+	}
+}
+
+// On Windows env names are case-insensitive, and a child given two spellings
+// of one name keeps whichever comes last. Configured env must win however the
+// passthrough list spells the name, and the child must get one entry.
+func TestStdioEnvConfiguredWinsAcrossCaseWhenFolding(t *testing.T) {
+	lookup := func(k string) (string, bool) {
+		switch k {
+		case "PATH", "path":
+			return `C:\host`, true
+		}
+		return "", false
+	}
+	configured := map[string]string{"PATH": `C:\configured`, StdioPassthroughEnvKey: "path", "atryum_passthrough_env": "x"}
+	env, _ := stdioEnvFrom(lookup, configured, true)
+	var paths []string
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); strings.EqualFold(k, "PATH") || strings.EqualFold(k, StdioPassthroughEnvKey) {
+			paths = append(paths, kv)
+		}
+	}
+	if strings.Join(paths, ",") != `PATH=C:\configured` {
+		t.Fatalf("entries = %v, want only the configured PATH", paths)
+	}
+	// Without folding (Linux, macOS) the two spellings are distinct names.
+	env, _ = stdioEnvFrom(lookup, map[string]string{"PATH": "/configured", StdioPassthroughEnvKey: "path"}, false)
+	if got := strings.Join(env, ","); !strings.Contains(got, "PATH=/configured") || !strings.Contains(got, `path=C:\host`) {
+		t.Fatalf("env = %v, want both distinct names", env)
 	}
 }

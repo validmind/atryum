@@ -76,9 +76,11 @@
 
         <p>Atryum reads this setting itself and does not pass it to the server. A name that isn't set on the host is skipped.</p>
 
+        <aside class="docs-callout"><p>A stdio server runs as the same operating system user as Atryum, so only run programs you trust. Limiting its environment stops a server from inheriting Atryum's secrets by accident; it does not contain a hostile program, which can still read Atryum's process by other means (for example, through <code>/proc</code> on Linux). For a server you don't trust, run it elsewhere and connect it over HTTP.</p></aside>
+
         <aside class="docs-callout"><p><code>ATRYUM_PASSTHROUGH_ENV</code> never passes Atryum's own settings: names starting with <code>ATRYUM_</code> or <code>VM_</code>, <code>ANTHROPIC_API_KEY</code> and <code>DATABASE_URL</code> are refused and logged. If a server needs one of these values, set it in that server's <strong>Env</strong>.</p></aside>
 
-        <aside class="docs-callout"><p><strong>Upgrading:</strong> before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's <strong>Env</strong>, or name the variable in <code>ATRYUM_PASSTHROUGH_ENV</code>, then click <strong>Test</strong>.</p></aside>
+        <aside class="docs-callout"><p><strong>Upgrading:</strong> before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, <code>NODE_OPTIONS</code> or an <code>NPM_CONFIG_*</code> setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's <strong>Env</strong>, or name the variable in <code>ATRYUM_PASSTHROUGH_ENV</code>, then click <strong>Test</strong>.</p></aside>
 
         <h2 id="add-http-mcp-servers-with-bearer-tokens">Add HTTP MCP servers with bearer tokens</h2>
 

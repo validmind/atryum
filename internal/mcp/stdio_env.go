@@ -3,6 +3,7 @@ package mcp
 import (
 	"log"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -42,19 +43,31 @@ func stdioRefusedPassthrough(name string) bool {
 
 // buildStdioEnv builds a stdio server's environment from Atryum's own. It never
 // starts from Atryum's whole environment, which holds the gateway's secrets.
+// Windows treats environment names case-insensitively, so there "path" and
+// "PATH" are the same variable.
 func buildStdioEnv(configured map[string]string) (env []string, refused []string) {
-	return stdioEnvFrom(os.LookupEnv, configured)
+	return stdioEnvFrom(os.LookupEnv, configured, runtime.GOOS == "windows")
 }
 
 // stdioEnvFrom returns the baseline host variables, then the host variables
 // the server's passthrough list names (less Atryum's own), then the server's
 // configured env, each later source winning over an earlier one for the same
-// name. refused lists passthrough names that were dropped as Atryum's own.
-func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]string) (env []string, refused []string) {
-	vals := map[string]string{}
+// name, compared case-insensitively when foldCase is set. Each name appears
+// once, so the child never sees two spellings of one variable. refused lists
+// passthrough names that were dropped as Atryum's own.
+func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]string, foldCase bool) (env []string, refused []string) {
+	canon := func(k string) string {
+		if foldCase {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	type entry struct{ name, value string }
+	vals := map[string]entry{}
+	set := func(k, v string) { vals[canon(k)] = entry{k, v} }
 	for _, k := range stdioBaseEnvKeys {
 		if v, ok := lookup(k); ok {
-			vals[k] = v
+			set(k, v)
 		}
 	}
 	for _, k := range strings.FieldsFunc(configured[StdioPassthroughEnvKey], func(r rune) bool {
@@ -65,14 +78,19 @@ func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]stri
 			continue
 		}
 		if v, ok := lookup(k); ok {
-			vals[k] = v
+			set(k, v)
 		}
 	}
-	for k, v := range configured {
-		if k == StdioPassthroughEnvKey {
+	configuredKeys := make([]string, 0, len(configured))
+	for k := range configured {
+		if canon(k) == canon(StdioPassthroughEnvKey) {
 			continue
 		}
-		vals[k] = v
+		configuredKeys = append(configuredKeys, k)
+	}
+	sort.Strings(configuredKeys)
+	for _, k := range configuredKeys {
+		set(k, configured[k])
 	}
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
@@ -81,7 +99,7 @@ func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]stri
 	sort.Strings(keys)
 	env = make([]string, 0, len(keys))
 	for _, k := range keys {
-		env = append(env, k+"="+vals[k])
+		env = append(env, vals[k].name+"="+vals[k].value)
 	}
 	return env, refused
 }
