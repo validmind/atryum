@@ -24,6 +24,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A stdio MCP server no longer gets Atryum's whole environment (pentest
+  finding GEM-ATR-06). Before, every stdio server process inherited Atryum's
+  environment, including the operator token, backend and Anthropic keys and
+  the database URL. Now it gets only a short list of host variables with no
+  credentials among them (`PATH`, `HOME`, `USER`, `TMPDIR`, the locale, CA
+  certificate and XDG directory variables, and their Windows equivalents),
+  plus the server's own `env`. To pass other host variables to one server, name
+  them in `ATRYUM_PASSTHROUGH_ENV` in that server's `env`; Atryum's own
+  settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
+  refused.
+  **Upgrading:** a stdio server that read a value, such as an API key, from a
+  variable set for Atryum now fails to start or authenticate. Set the value in
+  the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
+  test the server.
+
 - Rules on a tool or server name now hold against other spellings of that
   name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
   `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
