@@ -24,6 +24,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Rules on a tool or server name now hold against other spellings of that
+  name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
+  `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
+  the call reaching a later, looser rule. Names are compared after Unicode
+  compatibility normalization (NFKC), dropping invisible characters, and lower
+  case followed by full case folding, the same cleaning `args.*` conditions
+  get. A respelled name never makes a decision looser. In `pkg/policy`,
+  `Evaluate` tries the cleaned names in its cleaned passes and keeps the
+  stricter answer; there allow rules match only the name as sent, and a
+  notify rule matches a respelled name unless a stricter rule after it decides
+  the call, so a respelled call is still notified. In Atryum's approval rules,
+  `auto_deny` and `human_approval` rules match a respelled name, a
+  `human_approval` rule only when what would decide without it doesn't deny:
+  the next exactly matching rule, or, with none, the `always_deny` policy. An
+  `ai_evaluation` rule reached only by a respelled name sends the call to a
+  person instead of the model, under the same condition, and `auto_approve`
+  rules match only the name as sent. The upstream still receives, and the
+  invocation record still shows, the name as the agent sent it. New
+  `policy.Name` gives embedders the same cleaning for rules of their own.
+- The cleaning `args.*` conditions get now also folds case fully (`ß` and `ẞ`
+  are `ss`, `ς` is `σ`) and drops Unicode's other default-ignorable
+  characters: variation selectors and characters such as U+034F and U+3164.
+  Like the rest of the cleaning, it can only make a decision stricter.
+  `policy.Clean`, which trims judge explanations, drops those characters too.
 - OAuth discovery for an HTTP upstream no longer reaches internal addresses
   that the upstream chose. An upstream could list an internal URL as its
   authorization server, protected-resource metadata, registration endpoint
