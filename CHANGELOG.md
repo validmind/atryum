@@ -33,7 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plus the server's own `env`. To pass other host variables to one server, name
   them in `ATRYUM_PASSTHROUGH_ENV` in that server's `env`; Atryum's own
   settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
-  refused.
+  refused: saving such a server returns 400 naming them, and such an
+  `[[upstreams]]` entry stops startup. Passthrough names that look like
+  credentials (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*`, `AWS_*`, ...) are
+  allowed but logged as a warning, by name only.
   **Upgrading:** a stdio server that read a value, such as an API key, from a
   variable set for Atryum now fails to start or authenticate. Set the value in
   the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and

@@ -5385,6 +5385,9 @@ func validateUpstream(upstream mcp.Upstream) error {
 		if upstream.Command == "" {
 			return fmt.Errorf("command is required for stdio mode")
 		}
+		if err := mcp.CheckStdioPassthrough(upstream.Name, upstream.Env); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported mode %q", upstream.Mode)
 	}

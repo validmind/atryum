@@ -181,7 +181,7 @@ enabled = true
 # locale and CA-certificate variables from the host, never Atryum's own
 # environment. To pass other host variables by name, list them in
 # ATRYUM_PASSTHROUGH_ENV (Atryum's own ATRYUM_*, VM_*, ANTHROPIC_API_KEY and
-# DATABASE_URL are always refused).
+# DATABASE_URL are refused: listing one stops startup).
 [upstreams.env]
 SHORTCUT_API_TOKEN = "replace-me"
 SHORTCUT_READONLY = "true"

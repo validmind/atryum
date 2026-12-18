@@ -68,8 +68,10 @@ A stdio server runs as the same operating system user as Atryum, so only run pro
 :::
 
 :::
-`ATRYUM_PASSTHROUGH_ENV` never passes Atryum's own settings: names starting with `ATRYUM_` or `VM_`, `ANTHROPIC_API_KEY` and `DATABASE_URL` are refused and logged. If a server needs one of these values, set it in that server's **Env**.
+`ATRYUM_PASSTHROUGH_ENV` never passes Atryum's own settings: names starting with `ATRYUM_` or `VM_`, `ANTHROPIC_API_KEY` and `DATABASE_URL`. Saving a server that lists one fails with an error naming it, and an `[[upstreams]]` entry in the config file that lists one stops Atryum from starting. If a server needs one of these values, set it in that server's **Env**.
 :::
+
+Names that look like credentials, such as ones containing `TOKEN`, `SECRET`, `KEY` or `PASSWORD`, or starting with `AWS_`, are allowed, but Atryum logs a warning naming them (never their values) when the server is saved or the config is loaded. Check that you mean to hand that credential to the server.
 
 :::
 **Upgrading:** before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, `NODE_OPTIONS` or an `NPM_CONFIG_*` setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's **Env**, or name the variable in `ATRYUM_PASSTHROUGH_ENV`, then click **Test**.

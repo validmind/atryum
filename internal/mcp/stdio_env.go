@@ -1,11 +1,14 @@
 package mcp
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/validmind/atryum/internal/config"
 )
 
 // StdioPassthroughEnvKey is a reserved key in a stdio server's env. Its value
@@ -41,6 +44,68 @@ func stdioRefusedPassthrough(name string) bool {
 	return strings.HasPrefix(upper, "ATRYUM_") || strings.HasPrefix(upper, "VM_")
 }
 
+// stdioPassthroughNames splits a server's passthrough list.
+func stdioPassthroughNames(configured map[string]string) []string {
+	return strings.FieldsFunc(configured[StdioPassthroughEnvKey], func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+}
+
+// stdioSecretLookingName reports whether a passthrough name looks like it
+// holds a credential. Such names are allowed, since an operator may mean to
+// pass one, but are logged so a mistake shows.
+func stdioSecretLookingName(name string) bool {
+	upper := strings.ToUpper(name)
+	for _, part := range []string{"TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE"} {
+		if strings.Contains(upper, part) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"AWS_", "AZURE_", "GOOGLE_", "GCP_"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckStdioPassthrough validates a stdio server's passthrough list when the
+// server is saved or loaded from config. It refuses names that are Atryum's
+// own settings and logs, by name only, those that look like credentials.
+func CheckStdioPassthrough(server string, env map[string]string) error {
+	var refused, secretLooking []string
+	for _, name := range stdioPassthroughNames(env) {
+		switch {
+		case stdioRefusedPassthrough(name):
+			refused = append(refused, name)
+		case stdioSecretLookingName(name):
+			secretLooking = append(secretLooking, name)
+		}
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%s can't pass Atryum's own settings (%s) to a stdio server; set the value the server needs in its env instead", StdioPassthroughEnvKey, strings.Join(refused, ", "))
+	}
+	if len(secretLooking) > 0 {
+		log.Printf("[mcp] warning: stdio server %q passes host variables that look like credentials: %s", server, strings.Join(secretLooking, ", "))
+	}
+	return nil
+}
+
+// CheckConfiguredUpstreams validates the stdio [[upstreams]] in the config
+// file, enabled or not, so a bad passthrough list stops startup like other
+// invalid config.
+func CheckConfiguredUpstreams(cfg config.Config) error {
+	for _, u := range cfg.Upstreams {
+		if !strings.EqualFold(strings.TrimSpace(u.Mode), string(UpstreamModeStdio)) {
+			continue
+		}
+		if err := CheckStdioPassthrough(u.Name, u.Env); err != nil {
+			return fmt.Errorf("upstream %q: %w", u.Name, err)
+		}
+	}
+	return nil
+}
+
 // buildStdioEnv builds a stdio server's environment from Atryum's own. It never
 // starts from Atryum's whole environment, which holds the gateway's secrets.
 // Windows treats environment names case-insensitively, so there "path" and
@@ -70,9 +135,7 @@ func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]stri
 			set(k, v)
 		}
 	}
-	for _, k := range strings.FieldsFunc(configured[StdioPassthroughEnvKey], func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-	}) {
+	for _, k := range stdioPassthroughNames(configured) {
 		if stdioRefusedPassthrough(k) {
 			refused = append(refused, k)
 			continue
