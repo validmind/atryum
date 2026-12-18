@@ -177,9 +177,15 @@ args = ["-y", "@shortcut/mcp@latest"]
 timeout_seconds = 60
 enabled = true
 
+# A stdio server gets only these env values, plus PATH, HOME, TMPDIR, the
+# locale and CA-certificate variables from the host, never Atryum's own
+# environment. To pass other host variables by name, list them in
+# ATRYUM_PASSTHROUGH_ENV (Atryum's own ATRYUM_*, VM_*, ANTHROPIC_API_KEY and
+# DATABASE_URL are refused: listing one stops startup).
 [upstreams.env]
 SHORTCUT_API_TOKEN = "replace-me"
 SHORTCUT_READONLY = "true"
+# ATRYUM_PASSTHROUGH_ENV = "HTTPS_PROXY,NO_PROXY"
 
 # Optional HTTP bootstrap example:
 # [[upstreams]]

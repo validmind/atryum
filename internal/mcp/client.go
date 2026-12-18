@@ -1141,10 +1141,7 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 		return InvokeResult{}, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return InvokeResult{}, err
@@ -1203,10 +1200,7 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		return nil, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -1410,10 +1404,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 	}
 	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(upstream.Args, " "), strings.Join(debugMapKeys(upstream.Env), ","))
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		message := err.Error()
