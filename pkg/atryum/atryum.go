@@ -401,7 +401,7 @@ func runServer(args []string, o options) error {
 			}
 		}
 	}
-	client := mcp.NewHTTPClient()
+	client := o.upstreamClient()
 	resolver := mcp.NewResolver(serverRepo, cfg).WithCredentials(store.NewRefreshingOAuthCredentialStore(oauthRepo, client))
 	if o.upstreamCredentials != nil {
 		resolver = resolver.WithCredentialProvider(upstreamCredentialProvider(o.upstreamCredentials))

@@ -21,7 +21,11 @@ import (
 // registers a fresh client, persists the resulting client_id (and
 // client_secret, if returned) onto the upstream via UpstreamPatch, then
 // builds a PKCE authorization-code request using the new client_id.
-type OAuthDynamicClientProvider struct{}
+type OAuthDynamicClientProvider struct {
+	// Network is the rule discovery's and registration's connections
+	// follow (netguard).
+	Network netguard.Rule
+}
 
 func (OAuthDynamicClientProvider) ID() string          { return "oauth_dcr" }
 func (OAuthDynamicClientProvider) DisplayName() string { return "OAuth Dynamic Client Registration" }
@@ -41,7 +45,7 @@ func (p OAuthDynamicClientProvider) Prepare(_ context.Context, upstream mcp.Upst
 }
 
 func (p OAuthDynamicClientProvider) BuildConnectRequest(ctx context.Context, upstream mcp.Upstream, redirectURI string, state string) (ConnectRequest, error) {
-	metadata, err := DiscoverAuthorizationServer(ctx, upstream.BaseURL)
+	metadata, err := discoverAuthorizationServer(ctx, p.Network, upstream.BaseURL)
 	if err != nil || strings.TrimSpace(metadata.RegistrationEndpoint) == "" {
 		if refused := (*netguard.RefusedError)(nil); errors.As(err, &refused) {
 			return ConnectRequest{}, fmt.Errorf("dynamic client registration is not advertised by this server: %w", err)
@@ -50,7 +54,7 @@ func (p OAuthDynamicClientProvider) BuildConnectRequest(ctx context.Context, ups
 	}
 
 	debugf("dcr starting registration_endpoint=%s redirect_uri=%s scopes=%q", metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
-	registered, err := registerOAuthClient(ctx, netguard.HostOf(upstream.BaseURL), metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
+	registered, err := registerOAuthClient(ctx, p.Network, netguard.HostOf(upstream.BaseURL), metadata.RegistrationEndpoint, redirectURI, upstream.OAuthScopes)
 	if err != nil {
 		debugf("dcr registration failed err=%v", err)
 		return ConnectRequest{}, fmt.Errorf("dynamic client registration failed: %w", err)
@@ -139,8 +143,9 @@ type dynamicClientRegistrationResponse struct {
 
 // registerOAuthClient posts to a registration endpoint taken from the
 // server's metadata, so it may only reach trustedHost (the registered
-// upstream's host) or a public address.
-func registerOAuthClient(ctx context.Context, trustedHost string, registrationEndpoint string, redirectURI string, scopes string) (dynamicClientRegistrationResponse, error) {
+// upstream's host) or a public address; under netguard.PublicOnly, only a
+// public address.
+func registerOAuthClient(ctx context.Context, rule netguard.Rule, trustedHost string, registrationEndpoint string, redirectURI string, scopes string) (dynamicClientRegistrationResponse, error) {
 	body := map[string]any{
 		"client_name":                "Atryum",
 		"redirect_uris":              []string{redirectURI},
@@ -162,7 +167,7 @@ func registerOAuthClient(ctx context.Context, trustedHost string, registrationEn
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := netguard.Client(trustedHost, 15*time.Second)
+	client := rule.Client(trustedHost, 15*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		debugf("dcr registration transport error err=%v", err)

@@ -4424,7 +4424,7 @@ func (s *ServerOperatorService) Upsert(ctx context.Context, name string, req Ope
 		upstream.OAuthClientRegistration = mcp.ClientRegistrationUnknown
 	}
 
-	prepared, prepareErr := authprovider.Prepare(ctx, authprovider.NewRegistry(), upstream)
+	prepared, prepareErr := authprovider.Prepare(ctx, authprovider.NewRegistryFor(s.client.Network()), upstream)
 	if prepareErr == nil {
 		upstream = prepared
 	}
@@ -4625,7 +4625,7 @@ func (s *ServerOperatorService) StartConnect(ctx context.Context, name string, a
 	if err != nil {
 		return OAuthConnectStartResponse{}, err
 	}
-	registry := authprovider.NewRegistry()
+	registry := authprovider.NewRegistryFor(s.client.Network())
 	provider, err := registry.Get(upstream.OAuthProviderID)
 	if err != nil {
 		provider, err = registry.Detect(ctx, upstream)
@@ -4720,7 +4720,7 @@ func (s *ServerOperatorService) CompleteConnect(ctx context.Context, state strin
 	if err != nil {
 		return fail(nil, fmt.Errorf("load server %q: %w", session.ServerName, err))
 	}
-	registry := authprovider.NewRegistry()
+	registry := authprovider.NewRegistryFor(s.client.Network())
 	provider, providerErr := registry.Get(upstream.OAuthProviderID)
 	if providerErr != nil {
 		provider, providerErr = registry.Detect(ctx, upstream)

@@ -10,6 +10,12 @@
 // when it is the registered host. The check runs when the connection is
 // dialed, on the exact IP being dialed, so a DNS answer that changes between
 // a check and the connection (DNS rebinding) can't get around it.
+//
+// That rule is RegisteredHost, Atryum's default. An embedding program that
+// lets people it doesn't trust register upstreams (a hosted service) asks
+// for PublicOnly instead: no host is trusted, so the registered upstream
+// itself must resolve to a public address too, and every connection Atryum
+// makes for that upstream's MCP traffic goes through the same check.
 package netguard
 
 import (
@@ -28,11 +34,30 @@ type RefusedError struct {
 	Host   string
 	IP     string
 	Reason string
+	rule   Rule
 }
 
 func (e *RefusedError) Error() string {
+	if e.rule == PublicOnly {
+		return fmt.Sprintf("refused to contact %s (%s, %s): only public addresses are reached", e.Host, e.IP, e.Reason)
+	}
 	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host and public addresses are reached", e.Host, e.IP, e.Reason)
 }
+
+// Rule says which addresses a guarded connection may reach.
+type Rule int
+
+const (
+	// RegisteredHost trusts the host the admin registered on any address
+	// but cloud metadata, and reaches any other host only on a public
+	// address. MCP traffic to the registered upstream isn't guarded at all.
+	// It is Atryum's default.
+	RegisteredHost Rule = iota
+	// PublicOnly trusts no host: every connection, to the registered
+	// upstream included, must go to a public address, and MCP traffic to
+	// the upstream is guarded too.
+	PublicOnly
+)
 
 // TransportError is what a caller of a guarded client returns when Do fails.
 // A refusal passes through as is: it names only the host and address the
@@ -54,6 +79,16 @@ var (
 	dialContext  = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 )
 
+// OverrideNetForTest makes guarded connections resolve names with lookup and
+// dial checked addresses with dial, so a test in another package can stand a
+// local server in for a public one. It returns a function that restores the
+// real network. Tests only; not safe to call while connections are made.
+func OverrideNetForTest(lookup func(ctx context.Context, host string) ([]net.IPAddr, error), dial func(ctx context.Context, network, addr string) (net.Conn, error)) (restore func()) {
+	prevLookup, prevDial := lookupIPAddr, dialContext
+	lookupIPAddr, dialContext = lookup, dial
+	return func() { lookupIPAddr, dialContext = prevLookup, prevDial }
+}
+
 // HostOf returns rawURL's hostname, lowercased, or "" when it has none.
 func HostOf(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -74,7 +109,16 @@ func normalizeHost(host string) string {
 // returned as is) and connects directly, without a proxy, because the guard
 // has to see the address it connects to.
 func Client(trustedHost string, timeout time.Duration) *http.Client {
-	g := guard{trusted: normalizeHost(trustedHost)}
+	return RegisteredHost.Client(trustedHost, timeout)
+}
+
+// Client is the package Client under rule r: under PublicOnly, trustedHost
+// is ignored and only public addresses are reached.
+func (r Rule) Client(trustedHost string, timeout time.Duration) *http.Client {
+	g := guard{trusted: normalizeHost(trustedHost), rule: r}
+	if r == PublicOnly {
+		g.trusted = ""
+	}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
@@ -107,8 +151,32 @@ func SameHostRedirects(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// UpstreamTransport returns the transport for MCP traffic to the upstream
+// the admin registered: nil under RegisteredHost (http.DefaultTransport, as
+// before), and under PublicOnly a transport whose every connection is
+// checked when it is dialed and that ignores proxy settings (the guard has
+// to see the address it connects to). Connections are kept alive: each was
+// checked when it was made, so reusing it reaches the same address.
+func (r Rule) UpstreamTransport() http.RoundTripper {
+	if r != PublicOnly {
+		return nil
+	}
+	// http.DefaultTransport's settings, built afresh: an embedding program
+	// may have replaced or wrapped DefaultTransport.
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           guard{rule: r}.dial,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 type guard struct {
 	trusted string
+	rule    Rule
 }
 
 func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -117,7 +185,13 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 		return nil, err
 	}
 	host = normalizeHost(host)
-	trusted := g.trusted != "" && host == g.trusted
+	if host == "" {
+		// A URL with a port and no host (http://:8080/) dials ":port", which
+		// connects to the local machine. Refuse it here rather than rely on
+		// the resolver failing for "".
+		return nil, &RefusedError{Host: addr, IP: "none", Reason: "no host", rule: g.rule}
+	}
+	trusted := g.rule != PublicOnly && g.trusted != "" && host == g.trusted
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}
@@ -136,7 +210,7 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 	for _, ip := range ips {
 		if reason := refusal(ip, trusted); reason != "" {
 			if refusedErr == nil {
-				refusedErr = &RefusedError{Host: host, IP: ip.String(), Reason: reason}
+				refusedErr = &RefusedError{Host: host, IP: ip.String(), Reason: reason, rule: g.rule}
 			}
 			continue
 		}
