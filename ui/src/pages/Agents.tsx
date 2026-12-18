@@ -796,6 +796,7 @@ const EditAgentModal: React.FC<EditAgentModalProps> = ({ agent, isOpen, onClose 
 const Agents: React.FC = () => {
   const { data, isLoading, isError, refetch } = useAgents();
   const { isConnected } = useSettings();
+  const isAdmin = useIsAdmin();
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const {
@@ -851,9 +852,11 @@ const Agents: React.FC = () => {
                   Sync from ValidMind
                 </Button>
               )}
-              <Button variant="primary" size="sm" onClick={onCreateOpen}>
-                New Agent
-              </Button>
+              {isAdmin && (
+                <Button variant="primary" size="sm" onClick={onCreateOpen}>
+                  New Agent
+                </Button>
+              )}
             </HStack>
           </Flex>
         </HStack>
@@ -915,7 +918,9 @@ const Agents: React.FC = () => {
                     color="text.subtle"
                     fontSize="sm"
                   >
-                    No agents yet. Click &ldquo;New Agent&rdquo; to create one.
+                    {isAdmin
+                      ? <>No agents yet. Click &ldquo;New Agent&rdquo; to create one.</>
+                      : 'You don\u2019t belong to any agents yet. Ask an admin to add you to one.'}
                   </Text>
                 </Td>
               </Tr>

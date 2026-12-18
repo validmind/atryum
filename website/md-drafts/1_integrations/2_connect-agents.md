@@ -28,6 +28,12 @@ The quickest path signs you in, creates an agent for this machine, issues an API
 ./atryum setup claude --url http://localhost:8080
 ```
 
+Only admins can create agents. If you're a member, ask an admin to create the agent and add you to it, then pick it with `--agent`:
+
+```bash
+./atryum setup claude --url http://localhost:8080 --agent "Claude Code on my-laptop"
+```
+
 To install only the hooks (for example in no-auth mode with a self-declared `ATRYUM_AGENT_ID`):
 
 ```bash
@@ -174,7 +180,7 @@ To apply agent-scoped rules, attach invocations to an agent record, or supply a 
 
 1. In Atryum, click **Agents** in the left sidebar.
 
-2. Click **New Agent** to create a local agent record, or click an existing agent — including records synced from ValidMind. ([Connect ValidMind](1_connect-validmind.md))
+2. Click **New Agent** to create a local agent record (admins only), or click an existing agent — including records synced from ValidMind. ([Connect ValidMind](1_connect-validmind.md))
 
    If creating a new local agent:
 
@@ -358,7 +364,7 @@ Atryum stores only a hash of the key; the full value is shown once, when it is c
 ./atryum agent key create "Claude Code on my-laptop" --name laptop --expires 90d
 ```
 
-`atryum setup claude` combines sign-in, agent creation, key issuance, and hook installation for Claude Code; the key is written to `~/.atryum/agent-key` with `0600` permissions and the hooks read it through `ATRYUM_TOKEN_COMMAND`.
+`atryum setup claude` combines sign-in, agent creation (admins only; members pick an agent they belong to with `--agent`), key issuance, and hook installation for Claude Code; the key is written to `~/.atryum/agent-key` with `0600` permissions and the hooks read it through `ATRYUM_TOKEN_COMMAND`.
 
 **Use a key from hooks and extensions.** Set `ATRYUM_ACCESS_TOKEN` to the key, or point `ATRYUM_TOKEN_COMMAND` at a file that holds it:
 
@@ -466,7 +472,7 @@ For Auth0, use a dedicated **Single Page Application** client rather than a conf
 
 When an administrator signs out, Atryum uses the selected provider's autodiscovered OIDC `end_session_endpoint`, supplies the current ID token as a logout hint, and asks the provider to return to `/ui/`. Register `<your-atryum-origin>/ui/` as an allowed post-logout URL for every admin OIDC client. If a provider does not advertise a usable end-session endpoint, Atryum still clears its local session and returns to the sign-in screen.
 
-Every user who signs in through an admin-enabled provider gets a row on the **Users** page the first time they log in. Their email and name come from the token's claims (`email_claims` and `name_claims` on the `[[auth]]` block; the defaults cover standard OIDC claims and Entra's `upn`, `unique_name`, and `preferred_username`). Some providers, notably Auth0, issue access tokens with no profile claims at all; for those Atryum calls the issuer's OIDC userinfo endpoint once per user and stores what it learns, so users appear by email rather than as `google-oauth2|…`. Disable that per block with `userinfo = false`, or add a namespaced claim in the provider and list it in `email_claims`. Users whose token carries the admin claim are **admins** and can use every page. Everyone else is a **member**: members see only the agents they belong to, can issue and revoke API keys for those agents, and can create new agents (becoming their first member). Admins add members to agents from the agent's **Members** tab and can disable a user, which revokes every key that user issued.
+Every user who signs in through an admin-enabled provider gets a row on the **Users** page the first time they log in. Their email and name come from the token's claims (`email_claims` and `name_claims` on the `[[auth]]` block; the defaults cover standard OIDC claims and Entra's `upn`, `unique_name`, and `preferred_username`). Some providers, notably Auth0, issue access tokens with no profile claims at all; for those Atryum calls the issuer's OIDC userinfo endpoint once per user and stores what it learns, so users appear by email rather than as `google-oauth2|…`. Disable that per block with `userinfo = false`, or add a namespaced claim in the provider and list it in `email_claims`. Users whose token carries the admin claim are **admins** and can use every page. Everyone else is a **member**: members see only the agents they belong to, and can issue and revoke API keys for those agents. Only admins create agents, since creating one sets its charter, the runtime agent IDs it answers to and whether it is enabled. Admins add members to agents from the agent's **Members** tab and can disable a user, which revokes every key that user issued.
 
 The CLI signs in through the same providers with the OAuth 2.0 device grant (`atryum login`), using the `cli_client_id` from the matching `[[auth]]` block (defaults to `admin_client_id`). Keycloak allows the device grant on the public admin client, and the bundled setup script enables it for `atryum-admin`. Auth0 only allows the device grant on **Native** applications: create one (Applications → Create Application → Native), open Settings → Advanced Settings → Grant Types, enable **Device Code** and **Refresh Token**, and set `cli_client_id` to its client id. The application needs no callback URLs.
 
