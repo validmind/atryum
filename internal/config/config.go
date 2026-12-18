@@ -9,6 +9,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/validmind/atryum/internal/auth"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 type Config struct {
@@ -210,6 +211,13 @@ type ServerConfig struct {
 	// ATRYUM_ENCRYPTION_KEY, which overrides this. When neither is set,
 	// credentials are stored in plain text.
 	EncryptionKey string `toml:"encryption_key"`
+	// TrustedLoginHosts are login (OAuth authorization server) hosts that
+	// OAuth discovery, client registration and token requests may reach
+	// besides each upstream's own host, for an internal MCP server whose
+	// login server is on another internal host. Each is a bare host name or
+	// IP address, trusted by name on any port, never on the cloud metadata
+	// address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
+	TrustedLoginHosts []string `toml:"trusted_login_hosts"`
 }
 
 type DatabasePoolConfig struct {
@@ -265,11 +273,29 @@ func Load(path string) (Config, error) {
 	}
 	cfg.Backend.ApplyEnv()
 	cfg.Server.applyOperatorEnv()
+	if err := cfg.Server.applyTrustedLoginHosts(); err != nil {
+		return cfg, err
+	}
 	cfg.applyManagedAgentsEnv()
 	if err := cfg.Plans.normalize(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// applyTrustedLoginHosts lets ATRYUM_TRUSTED_LOGIN_HOSTS override
+// trusted_login_hosts, and normalizes the list (netguard.ParseHosts).
+func (c *ServerConfig) applyTrustedLoginHosts() error {
+	raw, source := strings.Join(c.TrustedLoginHosts, ","), "[server] trusted_login_hosts"
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_TRUSTED_LOGIN_HOSTS")); value != "" {
+		raw, source = value, "ATRYUM_TRUSTED_LOGIN_HOSTS"
+	}
+	hosts, err := netguard.ParseHosts(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	c.TrustedLoginHosts = hosts
+	return nil
 }
 
 // applyOperatorEnv lets ATRYUM_OPERATOR_TOKEN and ATRYUM_OPERATOR_API_OPEN

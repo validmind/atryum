@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -176,5 +177,50 @@ func TestLoadPlansTTLBounds(t *testing.T) {
 	}
 	if _, err = Load(write("negative.toml", "[plans]\nmax_ttl_seconds = -1\n")); err == nil {
 		t.Fatal("negative ttl must fail to load")
+	}
+}
+
+// Shortcut story 20357: [server] trusted_login_hosts, or
+// ATRYUM_TRUSTED_LOGIN_HOSTS instead, is read normalized, and an entry that
+// isn't a bare host fails Load.
+func TestLoadTrustedLoginHosts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "atryum.toml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "")
+	write("[server]\ntrusted_login_hosts = [\"SSO.internal.example-bank.com.\", \"idp.internal.example-bank.com\"]\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedLoginHosts, " "); got != "sso.internal.example-bank.com idp.internal.example-bank.com" {
+		t.Errorf("toml: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "login.internal.example-bank.com, 10.4.0.12")
+	if cfg, err = Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedLoginHosts, " "); got != "login.internal.example-bank.com 10.4.0.12" {
+		t.Errorf("env: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "")
+	write("[server]\ntrusted_login_hosts = [\"https://sso.internal.example-bank.com:8443\"]\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "trusted_login_hosts") {
+		t.Errorf("a URL: want an error naming trusted_login_hosts, got %v", err)
+	}
+
+	// A bad env value names the env var, not a TOML key the file may not have.
+	write("[server]\n")
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "idp.internal.example-bank.com:443")
+	_, err = Load(path)
+	if err == nil || !strings.Contains(err.Error(), "ATRYUM_TRUSTED_LOGIN_HOSTS") || strings.Contains(err.Error(), "[server]") {
+		t.Errorf("a bad env value: want an error naming ATRYUM_TRUSTED_LOGIN_HOSTS only, got %v", err)
 	}
 }

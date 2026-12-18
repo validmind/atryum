@@ -227,6 +227,102 @@ func TestSameHostRedirectsRefusesHTTPSDowngrade(t *testing.T) {
 	}
 }
 
+// Shortcut story 20357: login hosts the deployment lists
+// (trusted_login_hosts) are trusted like the registered host: by name, on any
+// port, whatever they resolve to, but never on the metadata address.
+func listHosts(t *testing.T, v string) {
+	t.Helper()
+	hosts, err := ParseHosts(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetTrustedLoginHosts(hosts)
+	t.Cleanup(func() { SetTrustedLoginHosts(nil) })
+}
+
+func TestClientTrustsAListedLoginHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "10.0.0.7", "idp.xn--bcher-kva.example": "10.0.0.8"},
+		map[string]string{"10.0.0.7:" + port: local, "10.0.0.8:" + port: local})
+	listHosts(t, "SSO.Internal.Example-Bank.com., idp.bücher.example")
+
+	for _, u := range []string{"http://sso.internal.example-bank.com:" + port + "/token", "http://SSO.internal.example-bank.com.:" + port + "/x", "http://idp.bücher.example:" + port + "/x"} {
+		resp, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
+		if err != nil {
+			t.Errorf("%s: listed login host refused: %v", u, err)
+			continue
+		}
+		resp.Body.Close()
+	}
+}
+
+func TestClientRefusesAnUnlistedInternalHost(t *testing.T) {
+	dials := withFakeNet(t, map[string]string{"other.internal.example-bank.com": "10.0.0.9", "sso.internal.example-bank.com.evil.example": "10.0.0.9"}, nil)
+	listHosts(t, "sso.internal.example-bank.com")
+	for _, u := range []string{"http://other.internal.example-bank.com/x", "http://sso.internal.example-bank.com.evil.example/x"} {
+		_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Reason != "private address" {
+			t.Errorf("%s: want a private-address refusal, got %v", u, err)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Errorf("dialed %d time(s), want 0", dials.Load())
+	}
+}
+
+func TestClientRefusesMetadataEvenAsAListedLoginHost(t *testing.T) {
+	dials := withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "169.254.169.254"}, nil)
+	listHosts(t, "sso.internal.example-bank.com 169.254.169.254 [fd00:ec2::254]")
+	for _, u := range []string{"http://sso.internal.example-bank.com/latest/meta-data/", "http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/"} {
+		_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Reason != "cloud metadata address" {
+			t.Errorf("%s: want a metadata refusal, got %v", u, err)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Errorf("dialed %d time(s), want 0", dials.Load())
+	}
+}
+
+func TestParseHosts(t *testing.T) {
+	got, err := ParseHosts(" SSO.internal.example-bank.com. ,idp.bücher.example\n10.4.0.12 [fd12::1],, [::ffff:10.4.0.13]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sso.internal.example-bank.com", "idp.xn--bcher-kva.example", "10.4.0.12", "fd12::1", "10.4.0.13"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("ParseHosts = %q, want %q", got, want)
+	}
+	if got, err := ParseHosts("  "); err != nil || len(got) != 0 {
+		t.Errorf("empty: %q, %v", got, err)
+	}
+	for _, bad := range []string{"https://sso.internal.example-bank.com", "sso.internal.example-bank.com:8443", "sso.internal.example-bank.com/oauth", "*.internal.example-bank.com", "user@sso.internal.example-bank.com", "[fd12::1]:443", "sso.internal.example-bank.com?x", "[sso.internal.example-bank.com]", "[10.4.0.12]", "[fd12::1%eth0]"} {
+		if _, err := ParseHosts(bad); err == nil {
+			t.Errorf("ParseHosts(%q): want an error", bad)
+		}
+	}
+}
+
+// A registered or listed host with non-ASCII letters matches the dial of its
+// ASCII (punycode) form, which is what net/http dials.
+func TestClientTrustsARegisteredIDNHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	withFakeNet(t, map[string]string{"mcp.xn--bcher-kva.example": "10.1.2.3"}, map[string]string{"10.1.2.3:" + port: local})
+	resp, err := Client(HostOf("http://MCP.Bücher.example./mcp"), 5*time.Second).Get("http://mcp.bücher.example:" + port + "/x")
+	if err != nil {
+		t.Fatalf("registered IDN host refused: %v", err)
+	}
+	resp.Body.Close()
+}
+
 func TestTransportErrorKeepsRefusalsAndHidesTheRest(t *testing.T) {
 	refused := &url.Error{Op: "Post", URL: "http://internal.test/token", Err: &RefusedError{Host: "internal.test", IP: "10.0.0.5", Reason: "private"}}
 	if got := TransportError(refused, "the token endpoint"); got != error(refused) {

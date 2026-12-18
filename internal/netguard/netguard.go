@@ -5,9 +5,11 @@
 // be able to make Atryum fetch it.
 //
 // The rule: the host the admin registered is trusted, whatever it resolves
-// to, because internal MCP servers are legitimate. Any other host must
-// resolve to a public address. The cloud metadata address is refused even
-// when it is the registered host. The check runs when the connection is
+// to, because internal MCP servers are legitimate, and so are the login
+// (authorization server) hosts the deployment lists ([server]
+// trusted_login_hosts), for a login server on another internal host. Any
+// other host must resolve to a public address. The cloud metadata address is
+// refused even when it is the registered host or a listed one. The check runs when the connection is
 // dialed, on the exact IP being dialed, so a DNS answer that changes between
 // a check and the connection (DNS rebinding) can't get around it.
 package netguard
@@ -20,7 +22,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // RefusedError is returned when a guarded client won't connect to an address.
@@ -31,7 +37,7 @@ type RefusedError struct {
 }
 
 func (e *RefusedError) Error() string {
-	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host and public addresses are reached", e.Host, e.IP, e.Reason)
+	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host, trusted login hosts and public addresses are reached", e.Host, e.IP, e.Reason)
 }
 
 // TransportError is what a caller of a guarded client returns when Do fails.
@@ -63,18 +69,75 @@ func HostOf(rawURL string) string {
 	return normalizeHost(u.Hostname())
 }
 
+// normalizeHost is host as the transport dials it: lowercased, without a
+// trailing dot, and in ASCII (an IDN's punycode form, which net/http
+// converts to), so a registered mcp.bücher.example matches the dial of
+// mcp.xn--bcher-kva.example. A name IDNA refuses stays lowercased.
 func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if a, err := idna.Lookup.ToASCII(h); err == nil {
+		return a
+	}
+	return h
+}
+
+// trustedLoginHosts is the deployment's list, as ParseHosts returned it.
+var trustedLoginHosts atomic.Pointer[[]string]
+
+// SetTrustedLoginHosts sets the login hosts every client made afterwards
+// trusts as it trusts the registered host. Atryum calls it once at start
+// with [server] trusted_login_hosts; nil trusts none.
+func SetTrustedLoginHosts(hosts []string) {
+	h := append([]string(nil), hosts...)
+	trustedLoginHosts.Store(&h)
+}
+
+// ParseHosts reads a list of trusted login hosts: host names or IP
+// addresses separated by commas or spaces, normalized as the transport dials
+// them. An entry is a bare host: a scheme, port, path, user or wildcard is
+// an error, since a host is trusted on any port and only by its exact name.
+func ParseHosts(v string) ([]string, error) {
+	var hosts []string
+	for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		h := e
+		if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+			// Only an IPv6 address may be bracketed, as in a URL.
+			inner := h[1 : len(h)-1]
+			ip := net.ParseIP(inner)
+			if ip == nil || !strings.Contains(inner, ":") {
+				return nil, fmt.Errorf("%q isn't a host name: only an IPv6 address goes in brackets", e)
+			}
+			hosts = append(hosts, ip.String())
+			continue
+		}
+		if ip := net.ParseIP(h); ip != nil {
+			hosts = append(hosts, ip.String())
+			continue
+		}
+		if strings.ContainsAny(h, ":/@*?#[]%\\") {
+			return nil, fmt.Errorf("%q isn't a host name: give the host alone, like sso.internal.example-bank.com, without a scheme, port, path or wildcard", e)
+		}
+		h = normalizeHost(h)
+		if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
+			return nil, fmt.Errorf("%q isn't a host name", e)
+		}
+		hosts = append(hosts, h)
+	}
+	return hosts, nil
 }
 
 // Client returns an HTTP client for URLs taken from upstream-controlled
 // metadata. trustedHost is the hostname of the upstream the admin registered
 // (HostOf(upstream.BaseURL)); it is compared by name, so the same host on
-// another port is trusted too. The client never follows redirects (a 3xx is
+// another port is trusted too. So are the deployment's trusted login hosts
+// (SetTrustedLoginHosts), as they were when the client was made. The client never follows redirects (a 3xx is
 // returned as is) and connects directly, without a proxy, because the guard
 // has to see the address it connects to.
 func Client(trustedHost string, timeout time.Duration) *http.Client {
 	g := guard{trusted: normalizeHost(trustedHost)}
+	if h := trustedLoginHosts.Load(); h != nil {
+		g.listed = *h
+	}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
@@ -109,6 +172,26 @@ func SameHostRedirects(req *http.Request, via []*http.Request) error {
 
 type guard struct {
 	trusted string
+	listed  []string // trusted login hosts, normalized
+}
+
+// isListed says host, normalized, is a trusted login host. An IP address
+// matches in any of its spellings.
+func (g guard) isListed(host string) bool {
+	ip := net.ParseIP(host)
+	for _, h := range g.listed {
+		h = strings.Trim(h, "[]")
+		if ip != nil {
+			if l := net.ParseIP(h); l != nil && l.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if n := normalizeHost(h); n != "" && n == host {
+			return true
+		}
+	}
+	return false
 }
 
 func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -117,7 +200,7 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 		return nil, err
 	}
 	host = normalizeHost(host)
-	trusted := g.trusted != "" && host == g.trusted
+	trusted := (g.trusted != "" && host == g.trusted) || g.isListed(host)
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}
