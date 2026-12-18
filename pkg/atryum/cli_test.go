@@ -94,6 +94,9 @@ type fakeAtryum struct {
 	agents    []api.OperatorAgent
 	keys      map[string][]api.OperatorAPIKey
 	accepted  map[string]bool // bearer tokens accepted
+	// createForbidden makes POST /api/v1/agents answer 403, as Atryum does
+	// for a member under the open-core policy.
+	createForbidden bool
 }
 
 func newFakeAtryum(t *testing.T, providers []api.AuthProvider, accepted ...string) *fakeAtryum {
@@ -133,6 +136,11 @@ func newFakeAtryum(t *testing.T, providers []api.AuthProvider, accepted ...strin
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(api.AgentListResponse{Items: f.agents})
 		case http.MethodPost:
+			if f.createForbidden {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "forbidden"}})
+				return
+			}
 			var in struct{ Name string }
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			a := api.OperatorAgent{CUID: "agent-" + strings.ToLower(strings.ReplaceAll(in.Name, " ", "-")), Name: in.Name, Enabled: true}
@@ -357,6 +365,31 @@ func TestSetupClaudeWorksWithoutIdP(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".atryum", "agent-key")); err != nil {
 		t.Fatalf("agent key should still be issued: %v", err)
+	}
+}
+
+// A member can't create agents under the open-core policy, so setup tells
+// them to have an admin create one and pick it with --agent, and a member of
+// an existing agent still gets a key for it.
+func TestSetupClaudeExplainsWhenOnlyAdminsCreateAgents(t *testing.T) {
+	isolateHome(t)
+	srv := newFakeAtryum(t, nil)
+	srv.createForbidden = true
+	var out bytes.Buffer
+	io := cliIO{out: &out, in: bufio.NewReader(strings.NewReader(""))}
+	err := runSetupClaude([]string{"--url", srv.srv.URL, "--agent", "Mine", "--yes"}, io)
+	if err == nil || !strings.Contains(err.Error(), "only an admin can create agents") || !strings.Contains(err.Error(), "--agent") {
+		t.Fatalf("setup claude should explain the refused create, got %v", err)
+	}
+
+	home := isolateHome(t)
+	srv.agents = []api.OperatorAgent{{CUID: "agent-shared", Name: "Shared", Enabled: true}}
+	out.Reset()
+	if err := runSetupClaude([]string{"--url", srv.srv.URL, "--agent", "Shared", "--yes"}, io); err != nil {
+		t.Fatalf("setup claude on an existing agent: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".atryum", "agent-key")); err != nil {
+		t.Fatalf("agent key should be issued for the existing agent: %v", err)
 	}
 }
 

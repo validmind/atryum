@@ -96,6 +96,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the write, could let a member add such an alias while an admin's connect
   was in progress. The startup warning for an identity that is one agent's
   alias and another's binding now says the calls go to the bound agent.
+- Creating an agent is admin-only (pentest finding GEM-ATR-01). Creating
+  one sets the charter its calls are judged against, the runtime agent IDs it
+  answers to and whether it is enabled, and makes the creator its owner, who
+  can issue its API keys; any signed-in member could do all of that. Now
+  `POST /api/v1/agents` checks the new `authz.ActionAgentCreate` before it
+  reads the request, and `authz.Default` grants it to admins only, so a
+  member gets 403 and nothing is written. Admins, no-auth deployments and the
+  operator token are unchanged. Agents members created before keep their
+  owners, and those owners can still issue and revoke keys for them; review
+  them on the **Agents** page. The console hides **New Agent** from members,
+  and `atryum setup claude` and `atryum agent create` tell a member to have an
+  admin create the agent and add them, then pick it with `--agent`. Embedding
+  programs with their own authorizer (`atryum.WithAuthorizer`) decide
+  `ActionAgentCreate` themselves: one that delegates to `authz.Default` gets
+  admin-only creation, and one that allows actions it doesn't know about
+  lets members keep creating agents.
 
 ### Fixed
 
