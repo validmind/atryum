@@ -247,7 +247,7 @@ func TestRegistrationErrorDoesNotReflectTheResponseBody(t *testing.T) {
 		t.Fatalf("want status and OAuth error code kept, got %v", err)
 	}
 
-	_, err = registerOAuthClient(context.Background(), netguard.HostOf(upstream.URL), upstream.URL+"/register-text", "http://atryum.test/cb", "")
+	_, err = registerOAuthClient(context.Background(), netguard.RegisteredHost, netguard.HostOf(upstream.URL), upstream.URL+"/register-text", "http://atryum.test/cb", "")
 	if err == nil || strings.Contains(err.Error(), secretBody) {
 		t.Fatalf("plain-text body must not reach the error, got %v", err)
 	}
@@ -320,7 +320,7 @@ func TestNonHTTPReplyDoesNotReachTheError(t *testing.T) {
 	}, "http://atryum.test/cb", "state")
 	check("discovery", err)
 
-	_, err = registerOAuthClient(context.Background(), netguard.HostOf(base), base+"/register", "http://atryum.test/cb", "")
+	_, err = registerOAuthClient(context.Background(), netguard.RegisteredHost, netguard.HostOf(base), base+"/register", "http://atryum.test/cb", "")
 	check("registration", err)
 
 	up := mcp.Upstream{Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: base, OAuthTokenURL: base + "/token", OAuthClientID: "client"}
