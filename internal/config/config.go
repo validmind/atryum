@@ -213,9 +213,10 @@ type ServerConfig struct {
 	EncryptionKey string `toml:"encryption_key"`
 	// TrustedLoginHosts are login (OAuth authorization server) hosts that
 	// OAuth discovery, client registration and token requests may reach
-	// besides each upstream's own host, for an internal MCP server whose
-	// login server is on another internal host. Each is a bare host name or
-	// IP address, trusted by name on any port, never on the cloud metadata
+	// besides an upstream's own host, for an internal MCP server whose login
+	// server is on another internal host. Each entry is
+	// "<mcp server host>=<login host>": the login host is trusted only for
+	// that MCP server, by name on any port, never on the cloud metadata
 	// address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
 	TrustedLoginHosts []string `toml:"trusted_login_hosts"`
 }

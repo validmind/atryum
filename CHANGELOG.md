@@ -11,14 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `[server] trusted_login_hosts` (or `ATRYUM_TRUSTED_LOGIN_HOSTS`,
   comma-separated) lists login (authorization server) hosts that OAuth
-  discovery, client registration and token requests may reach besides each
-  MCP server's own host. Use it when an internal MCP server signs people in
-  on another internal host (`mcp.internal` with `sso.internal`), which the
+  discovery, client registration and token requests may reach besides an MCP
+  server's own host. Use it when an internal MCP server signs people in on
+  another internal host (`mcp.internal` with `sso.internal`), which the
   refusal of internal addresses below otherwise blocks with no workaround.
-  Each entry is a bare host name or IP address, trusted by name (case,
-  trailing dot and IDN spelling don't matter) on any port, whatever it
-  resolves to. The cloud metadata address stays refused even if listed. A
-  scheme, port, path or wildcard fails startup.
+  Each entry is `<mcp server host>=<login host>`, such as
+  `mcp.internal=sso.internal`: the login host is trusted only for requests
+  made for that MCP server, never for the others. Each side is a host name or
+  IP address, matched by name (case, trailing dot and IDN spelling don't
+  matter) on any port, whatever it resolves to. An entry without an MCP
+  server, a scheme, port, path or wildcard, or a cloud metadata address fails
+  startup; a name that resolves to the metadata address is still refused.
 - Host names with non-ASCII letters now match in their ASCII (punycode) form,
   for the registered upstream host as for a listed login host: an upstream
   registered as `mcp.bücher.example` was refused on its own host, since

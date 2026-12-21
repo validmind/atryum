@@ -32,12 +32,14 @@ log_level = "info"
 # then re-read their row every 250 ms.
 # database_listen = false
 # Login (OAuth authorization server) hosts that OAuth discovery, client
-# registration and token requests may reach besides each MCP server's own
-# host, for an internal MCP server whose login server is on another internal
-# host. Bare host names or IP addresses: each is trusted by name, on any port,
-# whatever it resolves to, except the cloud metadata address. No scheme, port,
-# path or wildcard. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
-# trusted_login_hosts = ["sso.internal.example.com"]
+# registration and token requests may reach besides an MCP server's own host,
+# for an internal MCP server whose login server is on another internal host.
+# Each entry is "<mcp server host>=<login host>": the login host is trusted
+# only for that MCP server, by name, on any port, whatever it resolves to.
+# Host names or IP addresses alone: no scheme, port, path or wildcard, and
+# never a cloud metadata address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated)
+# overrides it.
+# trusted_login_hosts = ["mcp.internal.example.com=sso.internal.example.com"]
 
 # PostgreSQL connection pool. Unset values take the defaults shown.
 # [server.database_pool]

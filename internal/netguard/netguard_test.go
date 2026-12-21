@@ -247,7 +247,7 @@ func TestClientTrustsAListedLoginHost(t *testing.T) {
 	_, port, _ := net.SplitHostPort(local)
 	withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "10.0.0.7", "idp.xn--bcher-kva.example": "10.0.0.8"},
 		map[string]string{"10.0.0.7:" + port: local, "10.0.0.8:" + port: local})
-	listHosts(t, "SSO.Internal.Example-Bank.com., idp.bücher.example")
+	listHosts(t, "mcp.internal.example-bank.com=SSO.Internal.Example-Bank.com., MCP.Internal.Example-Bank.com.=idp.bücher.example")
 
 	for _, u := range []string{"http://sso.internal.example-bank.com:" + port + "/token", "http://SSO.internal.example-bank.com.:" + port + "/x", "http://idp.bücher.example:" + port + "/x"} {
 		resp, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
@@ -261,7 +261,7 @@ func TestClientTrustsAListedLoginHost(t *testing.T) {
 
 func TestClientRefusesAnUnlistedInternalHost(t *testing.T) {
 	dials := withFakeNet(t, map[string]string{"other.internal.example-bank.com": "10.0.0.9", "sso.internal.example-bank.com.evil.example": "10.0.0.9"}, nil)
-	listHosts(t, "sso.internal.example-bank.com")
+	listHosts(t, "mcp.internal.example-bank.com=sso.internal.example-bank.com")
 	for _, u := range []string{"http://other.internal.example-bank.com/x", "http://sso.internal.example-bank.com.evil.example/x"} {
 		_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
 		var refused *RefusedError
@@ -274,15 +274,46 @@ func TestClientRefusesAnUnlistedInternalHost(t *testing.T) {
 	}
 }
 
+// A login host is trusted only for the MCP server it is listed under: another
+// registered server whose metadata names it is refused before any request,
+// while the server it was listed for still reaches it.
+func TestListedLoginHostIsTrustedOnlyForItsServer(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "10.0.0.7"}, map[string]string{"10.0.0.7:" + port: local})
+	listHosts(t, "mcp-a.internal.example-bank.com=sso.internal.example-bank.com")
+	u := "http://sso.internal.example-bank.com:" + port + "/token"
+
+	_, err := Client("mcp-b.internal.example-bank.com", 5*time.Second).Get(u)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "private address" {
+		t.Fatalf("another server: want a private-address refusal, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("login host got %d request(s) for another server, want 0", hits.Load())
+	}
+	resp, err := Client("mcp-a.internal.example-bank.com", 5*time.Second).Get(u)
+	if err != nil {
+		t.Fatalf("its own server: listed login host refused: %v", err)
+	}
+	resp.Body.Close()
+	if hits.Load() != 1 {
+		t.Fatalf("login host got %d request(s) for its server, want 1", hits.Load())
+	}
+}
+
+// A name that resolves to the metadata address stays refused even as a listed
+// login host. (A metadata IP can't be listed at all: ParseHosts refuses it.)
 func TestClientRefusesMetadataEvenAsAListedLoginHost(t *testing.T) {
 	dials := withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "169.254.169.254"}, nil)
-	listHosts(t, "sso.internal.example-bank.com 169.254.169.254 [fd00:ec2::254]")
-	for _, u := range []string{"http://sso.internal.example-bank.com/latest/meta-data/", "http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/"} {
-		_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get(u)
-		var refused *RefusedError
-		if !errors.As(err, &refused) || refused.Reason != "cloud metadata address" {
-			t.Errorf("%s: want a metadata refusal, got %v", u, err)
-		}
+	listHosts(t, "mcp.internal.example-bank.com=sso.internal.example-bank.com")
+	_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get("http://sso.internal.example-bank.com/latest/meta-data/")
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "cloud metadata address" {
+		t.Errorf("want a metadata refusal, got %v", err)
 	}
 	if dials.Load() != 0 {
 		t.Errorf("dialed %d time(s), want 0", dials.Load())
@@ -290,20 +321,30 @@ func TestClientRefusesMetadataEvenAsAListedLoginHost(t *testing.T) {
 }
 
 func TestParseHosts(t *testing.T) {
-	got, err := ParseHosts(" SSO.internal.example-bank.com. ,idp.bücher.example\n10.4.0.12 [fd12::1],, [::ffff:10.4.0.13]")
+	got, err := ParseHosts(" MCP.internal.example-bank.com.=SSO.internal.example-bank.com. ,mcp.bücher.example=idp.bücher.example\n10.4.0.5=10.4.0.12 [fd12::5]=[fd12::1],, mcp.internal.example-bank.com=[::ffff:10.4.0.13]")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sso.internal.example-bank.com", "idp.xn--bcher-kva.example", "10.4.0.12", "fd12::1", "10.4.0.13"}
+	want := []string{"mcp.internal.example-bank.com=sso.internal.example-bank.com", "mcp.xn--bcher-kva.example=idp.xn--bcher-kva.example", "10.4.0.5=10.4.0.12", "fd12::5=fd12::1", "mcp.internal.example-bank.com=10.4.0.13"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("ParseHosts = %q, want %q", got, want)
 	}
 	if got, err := ParseHosts("  "); err != nil || len(got) != 0 {
 		t.Errorf("empty: %q, %v", got, err)
 	}
-	for _, bad := range []string{"https://sso.internal.example-bank.com", "sso.internal.example-bank.com:8443", "sso.internal.example-bank.com/oauth", "*.internal.example-bank.com", "user@sso.internal.example-bank.com", "[fd12::1]:443", "sso.internal.example-bank.com?x", "[sso.internal.example-bank.com]", "[10.4.0.12]", "[fd12::1%eth0]"} {
+	for _, bad := range []string{"mcp.example=https://sso.internal.example-bank.com", "mcp.example=sso.internal.example-bank.com:8443", "mcp.example=sso.internal.example-bank.com/oauth", "mcp.example=*.internal.example-bank.com", "mcp.example=user@sso.internal.example-bank.com", "mcp.example=[fd12::1]:443", "mcp.example=sso.internal.example-bank.com?x", "mcp.example=[sso.internal.example-bank.com]", "mcp.example=[10.4.0.12]", "mcp.example=[fd12::1%eth0]", "https://mcp.example=sso.example", "mcp.example:443=sso.example", "=sso.example", "mcp.example=", "a=b=c"} {
 		if _, err := ParseHosts(bad); err == nil {
 			t.Errorf("ParseHosts(%q): want an error", bad)
+		}
+	}
+	// A bare login host names no MCP server: the error shows the form.
+	if _, err := ParseHosts("sso.internal.example-bank.com"); err == nil || !strings.Contains(err.Error(), "<mcp server host>=<login host>") {
+		t.Errorf("bare entry: want an error showing <mcp server host>=<login host>, got %v", err)
+	}
+	// A metadata address can't be listed, in any spelling (F2).
+	for _, bad := range []string{"mcp.example=169.254.169.254", "mcp.example=[fd00:ec2::254]", "mcp.example=[::ffff:169.254.169.254]", "mcp.example=[64:ff9b::a9fe:a9fe]"} {
+		if _, err := ParseHosts(bad); err == nil || !strings.Contains(err.Error(), "cloud metadata address") {
+			t.Errorf("ParseHosts(%q): want a metadata error, got %v", bad, err)
 		}
 	}
 }

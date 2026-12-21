@@ -233,10 +233,10 @@ func runServer(args []string, o options) error {
 		return err
 	}
 	// OAuth discovery, registration and token requests also trust these
-	// login hosts besides each upstream's own (netguard).
+	// login hosts, each for the MCP server it is listed under (netguard).
 	netguard.SetTrustedLoginHosts(cfg.Server.TrustedLoginHosts)
 	if len(cfg.Server.TrustedLoginHosts) > 0 {
-		log.Printf("oauth: trusted login hosts: %s", strconv.Quote(strings.Join(cfg.Server.TrustedLoginHosts, ", ")))
+		log.Printf("oauth: trusted login hosts (mcp server=login host): %s", strconv.Quote(strings.Join(cfg.Server.TrustedLoginHosts, ", ")))
 	}
 	backendClient, err := backendclient.NewClient(cfg.Backend)
 	if err != nil {

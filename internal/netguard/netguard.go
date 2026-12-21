@@ -6,7 +6,7 @@
 //
 // The rule: the host the admin registered is trusted, whatever it resolves
 // to, because internal MCP servers are legitimate, and so are the login
-// (authorization server) hosts the deployment lists ([server]
+// (authorization server) hosts the deployment lists for that server ([server]
 // trusted_login_hosts), for a login server on another internal host. Any
 // other host must resolve to a public address. The cloud metadata address is
 // refused even when it is the registered host or a listed one. The check runs when the connection is
@@ -81,62 +81,107 @@ func normalizeHost(host string) string {
 	return h
 }
 
-// trustedLoginHosts is the deployment's list, as ParseHosts returned it.
-var trustedLoginHosts atomic.Pointer[[]string]
+// trustedLoginHosts maps an MCP server host to the login hosts trusted for
+// it, both normalized, from the deployment's list (ParseHosts).
+var trustedLoginHosts atomic.Pointer[map[string][]string]
 
 // SetTrustedLoginHosts sets the login hosts every client made afterwards
-// trusts as it trusts the registered host. Atryum calls it once at start
-// with [server] trusted_login_hosts; nil trusts none.
-func SetTrustedLoginHosts(hosts []string) {
-	h := append([]string(nil), hosts...)
-	trustedLoginHosts.Store(&h)
+// trusts as it trusts the registered host, each only for the MCP server host
+// it is listed under. Atryum calls it once at start with [server]
+// trusted_login_hosts, as ParseHosts returned it; nil trusts none.
+func SetTrustedLoginHosts(entries []string) {
+	m := map[string][]string{}
+	for _, e := range entries {
+		server, login, ok := strings.Cut(e, "=")
+		if !ok {
+			continue
+		}
+		k := hostKey(server)
+		m[k] = append(m[k], login)
+	}
+	trustedLoginHosts.Store(&m)
 }
 
-// ParseHosts reads a list of trusted login hosts: host names or IP
-// addresses separated by commas or spaces, normalized as the transport dials
-// them. An entry is a bare host: a scheme, port, path, user or wildcard is
-// an error, since a host is trusted on any port and only by its exact name.
-func ParseHosts(v string) ([]string, error) {
-	var hosts []string
-	for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		h := e
-		if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
-			// Only an IPv6 address may be bracketed, as in a URL.
-			inner := h[1 : len(h)-1]
-			ip := net.ParseIP(inner)
-			if ip == nil || !strings.Contains(inner, ":") {
-				return nil, fmt.Errorf("%q isn't a host name: only an IPv6 address goes in brackets", e)
-			}
-			hosts = append(hosts, ip.String())
-			continue
-		}
-		if ip := net.ParseIP(h); ip != nil {
-			hosts = append(hosts, ip.String())
-			continue
-		}
-		if strings.ContainsAny(h, ":/@*?#[]%\\") {
-			return nil, fmt.Errorf("%q isn't a host name: give the host alone, like sso.internal.example-bank.com, without a scheme, port, path or wildcard", e)
-		}
-		h = normalizeHost(h)
-		if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
-			return nil, fmt.Errorf("%q isn't a host name", e)
-		}
-		hosts = append(hosts, h)
+// hostKey is a host as the guard compares it: an IP address in its canonical
+// form, a name normalized.
+func hostKey(h string) string {
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+		return ip.String()
 	}
-	return hosts, nil
+	return normalizeHost(h)
+}
+
+// ParseHosts reads a list of trusted login hosts. Each entry is
+// "<mcp server host>=<login host>": the login host is trusted only for
+// requests made for that MCP server. Entries are separated by commas or
+// spaces and returned normalized, as "server=login". Each side is a host name
+// or IP address alone: a scheme, port, path, user or wildcard is an error,
+// since a host is trusted on any port and only by its exact name, and so is a
+// cloud metadata address, which is never reached.
+func ParseHosts(v string) ([]string, error) {
+	var entries []string
+	for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		server, login, ok := strings.Cut(e, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q names no MCP server: give <mcp server host>=<login host>, like mcp.internal.example-bank.com=sso.internal.example-bank.com, so the login host is trusted only for that server", e)
+		}
+		s, err := parseHost(e, server)
+		if err != nil {
+			return nil, err
+		}
+		l, err := parseHost(e, login)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, s+"="+l)
+	}
+	return entries, nil
+}
+
+// parseHost reads one side of a ParseHosts entry e.
+func parseHost(e, h string) (string, error) {
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		// Only an IPv6 address may be bracketed, as in a URL.
+		inner := h[1 : len(h)-1]
+		ip := net.ParseIP(inner)
+		if ip == nil || !strings.Contains(inner, ":") {
+			return "", fmt.Errorf("%q: %q isn't a host name: only an IPv6 address goes in brackets", e, h)
+		}
+		return checkIP(e, ip)
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return checkIP(e, ip)
+	}
+	if strings.ContainsAny(h, ":/@*?#[]%\\=") {
+		return "", fmt.Errorf("%q: %q isn't a host name: give the host alone, like sso.internal.example-bank.com, without a scheme, port, path or wildcard", e, h)
+	}
+	n := normalizeHost(h)
+	if n == "" || strings.HasPrefix(n, ".") || strings.Contains(n, "..") {
+		return "", fmt.Errorf("%q: %q isn't a host name", e, h)
+	}
+	return n, nil
+}
+
+// checkIP refuses an address the guard never dials even for a trusted host.
+func checkIP(e string, ip net.IP) (string, error) {
+	if reason := refusal(ip, true); reason != "" {
+		return "", fmt.Errorf("%q: %s is a %s, which Atryum never reaches", e, ip, reason)
+	}
+	return ip.String(), nil
 }
 
 // Client returns an HTTP client for URLs taken from upstream-controlled
 // metadata. trustedHost is the hostname of the upstream the admin registered
 // (HostOf(upstream.BaseURL)); it is compared by name, so the same host on
-// another port is trusted too. So are the deployment's trusted login hosts
-// (SetTrustedLoginHosts), as they were when the client was made. The client never follows redirects (a 3xx is
+// another port is trusted too. So are the login hosts the deployment lists
+// for that server (SetTrustedLoginHosts), as they were when the client was
+// made. The client never follows redirects (a 3xx is
 // returned as is) and connects directly, without a proxy, because the guard
 // has to see the address it connects to.
 func Client(trustedHost string, timeout time.Duration) *http.Client {
 	g := guard{trusted: normalizeHost(trustedHost)}
-	if h := trustedLoginHosts.Load(); h != nil {
-		g.listed = *h
+	if m := trustedLoginHosts.Load(); m != nil {
+		g.listed = (*m)[hostKey(trustedHost)]
 	}
 	return &http.Client{
 		Timeout: timeout,
@@ -172,7 +217,7 @@ func SameHostRedirects(req *http.Request, via []*http.Request) error {
 
 type guard struct {
 	trusted string
-	listed  []string // trusted login hosts, normalized
+	listed  []string // login hosts trusted for this server, normalized
 }
 
 // isListed says host, normalized, is a trusted login host. An IP address

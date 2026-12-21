@@ -57,7 +57,7 @@ func TestDiscoveryReachesAListedLoginHost(t *testing.T) {
 	login, _ := loginServer(t)
 	loginURL := strings.Replace(login.URL, "127.0.0.1", "localhost", 1)
 	upstream := upstreamAdvertising(t, loginURL)
-	listLoginHosts(t, "LOCALHOST.")
+	listLoginHosts(t, "127.0.0.1=LOCALHOST.")
 
 	metadata, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
 	if err != nil {
@@ -82,7 +82,7 @@ func TestDiscoveryReachesAListedLoginHost(t *testing.T) {
 func TestDiscoveryRefusesAnUnlistedLoginHost(t *testing.T) {
 	login, hits := loginServer(t)
 	upstream := upstreamAdvertising(t, strings.Replace(login.URL, "127.0.0.1", "localhost", 1))
-	listLoginHosts(t, "sso.internal.example-bank.com")
+	listLoginHosts(t, "127.0.0.1=sso.internal.example-bank.com")
 
 	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
 	assertRefused(t, err)
@@ -91,14 +91,16 @@ func TestDiscoveryRefusesAnUnlistedLoginHost(t *testing.T) {
 	}
 }
 
-// Listing the metadata address doesn't make it reachable.
-func TestDiscoveryRefusesAListedMetadataAddress(t *testing.T) {
-	listLoginHosts(t, "169.254.169.254")
-	upstream := upstreamAdvertising(t, "http://169.254.169.254/latest/meta-data/")
+// A login host listed for another MCP server isn't trusted for this one.
+func TestDiscoveryRefusesALoginHostListedForAnotherServer(t *testing.T) {
+	login, hits := loginServer(t)
+	upstream := upstreamAdvertising(t, strings.Replace(login.URL, "127.0.0.1", "localhost", 1))
+	listLoginHosts(t, "mcp-other.internal.example-bank.com=localhost")
+
 	_, err := DiscoverAuthorizationServer(context.Background(), upstream.URL)
 	assertRefused(t, err)
-	if err == nil || !strings.Contains(err.Error(), "cloud metadata address") {
-		t.Fatalf("want a metadata refusal, got %v", err)
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("login host listed for another server got %d request(s), want 0", n)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestTokenExchangeOnAListedLoginHostHidesTransportErrors(t *testing.T) {
 	}()
 	tokenURL := "http://localhost:" + strings.TrimPrefix(ln.Addr().String(), "127.0.0.1:") + "/token"
 	upstream := upstreamAdvertising(t, "")
-	listLoginHosts(t, "localhost")
+	listLoginHosts(t, "127.0.0.1=localhost")
 
 	_, err = OAuthPKCEProvider{}.ExchangeAuthCode(context.Background(), mcp.NewHTTPClient(), mcp.Upstream{
 		Name: "probe", Mode: mcp.UpstreamModeHTTP, BaseURL: upstream.URL,
