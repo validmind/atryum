@@ -21,20 +21,21 @@ import (
 const unboundClaudeID = "agent_01unbound"
 
 // agentOwnersWrite is an authorizer an embedding program could install with
-// atryum.WithAuthorizer: on top of the open-core policy, an agent's members
-// may edit it. Under authz.Default only admins edit agents, so the update
-// path needs it to show the binding rule is enforced by the handler itself.
-type agentOwnersWrite struct{ authz.Default }
+// atryum.WithAuthorizer: on top of letting any user create an agent, an
+// agent's members may edit it. Under authz.Default only admins create or edit
+// agents, so these paths need it to show the binding rule is enforced by the
+// handler itself.
+type agentOwnersWrite struct{ agentCreators }
 
 func (a agentOwnersWrite) Can(ctx context.Context, p authz.Principal, action authz.Action, res authz.Resource) (bool, error) {
 	if action == authz.ActionAgentWrite && !p.IsAdmin() {
 		action = authz.ActionAgentRead
 	}
-	return a.Default.Can(ctx, p, action, res)
+	return a.agentCreators.Can(ctx, p, action, res)
 }
 
 func letAgentMembersEdit(r *identityRig) {
-	r.api.SetAuthz(agentOwnersWrite{authz.Default{Members: r.members}}, NewUserProvisioner(r.users))
+	r.api.SetAuthz(agentOwnersWrite{agentCreators{authz.Default{Members: r.members}}}, NewUserProvisioner(r.users))
 }
 
 func assertNotBound(t *testing.T, r *identityRig, claudeID string) {
