@@ -24,14 +24,23 @@ const redacted = "[redacted]"
 const secretKeyPattern = `[A-Za-z0-9_.-]*(?i:token|secret|passw(?:or)?d|api[_-]?key|apikey|authorization|code_verifier|credential|private[_-]?key)[A-Za-z0-9_.-]*`
 
 var (
-	// The closing quote is optional so a value cut off by maxLogMaskInput
-	// is still masked.
-	jsonSecretField = regexp.MustCompile(`"(` + secretKeyPattern + `)"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)`)
-	formSecretField = regexp.MustCompile(`(^|[?&\s])(` + secretKeyPattern + `)=([^&\s"]+)`)
+	// jsonSecretKey finds a JSON key that looks like a secret and the
+	// opening quote of its string value. Each quote may carry a run of
+	// backslashes: JSON kept as a string inside JSON escapes its quotes
+	// (\"api_key\":\"v\"), once more per level of nesting. Where the value
+	// ends is found by redactJSONSecretFields.
+	jsonSecretKey = regexp.MustCompile(`(\\*)"(` + secretKeyPattern + `)(\\*)"(\s*:\s*)(\\*)"`)
+	// Python-style dicts: {'access_token': 'v'}. The closing quote is
+	// optional so a value cut off by maxLogMaskInput is still masked.
+	singleQuotedSecretField = regexp.MustCompile(`'(` + secretKeyPattern + `)'(\s*:\s*)'(?:[^'\\]|\\.)*(?:'|$)`)
+	formSecretField         = regexp.MustCompile(`(^|[?&\s])(` + secretKeyPattern + `)=([^&\s"]+)`)
 	// Header and YAML style: "X-Api-Key: v", "password: v",
-	// "Authorization: Token v". The scheme word is kept.
-	colonSecretField = regexp.MustCompile(`(^|[\s,;{(\["'])(` + secretKeyPattern + `)(\s*:[ \t]*)((?i:bearer|basic|token|digest|negotiate)[ \t]+)?("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;]+)`)
+	// "Authorization: Token v". The scheme word is kept. A quoted value may
+	// sit inside a JSON string (password: \"v\"), and may be cut off.
+	colonSecretField = regexp.MustCompile(`(^|[\s,;{(\["'])(` + secretKeyPattern + `)(\s*:[ \t]*)((?i:bearer|basic|token|digest|negotiate)[ \t]+)?("(?:[^"\\]|\\.)*(?:"|$)|\\+"(?:[^"\\]|\\+[^"\\])*(?:\\+"|$)|'[^']*'|[^\s"',;]+)`)
 	authScheme       = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})`)
+	// A PEM private key block, to its END line or the end of the text.
+	pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
 )
 
 func isSecretKey(name string) bool {
@@ -42,17 +51,20 @@ func isSecretKey(name string) bool {
 	return true
 }
 
-// RedactSecretsForLog masks credential values in s: JSON string fields and
-// form or query parameters whose name looks like a secret, and the value
-// after a Bearer or Basic scheme. Use it on any upstream text that goes
-// into a log line.
+// RedactSecretsForLog masks credential values in s: PEM private keys, JSON
+// string fields (also inside escaped JSON strings) and Python-style dict
+// entries whose name looks like a secret, form or query parameters and
+// header or YAML lines with such a name, and the value after a Bearer or
+// Basic scheme. Use it on any upstream text that goes into a log line.
 func RedactSecretsForLog(s string) string {
-	s = jsonSecretField.ReplaceAllStringFunc(s, func(m string) string {
-		parts := jsonSecretField.FindStringSubmatch(m)
+	s = pemPrivateKey.ReplaceAllLiteralString(s, redacted)
+	s = redactJSONSecretFields(s)
+	s = singleQuotedSecretField.ReplaceAllStringFunc(s, func(m string) string {
+		parts := singleQuotedSecretField.FindStringSubmatch(m)
 		if !isSecretKey(parts[1]) {
 			return m
 		}
-		return `"` + parts[1] + `"` + parts[2] + `"` + redacted + `"`
+		return `'` + parts[1] + `'` + parts[2] + `'` + redacted + `'`
 	})
 	s = formSecretField.ReplaceAllStringFunc(s, func(m string) string {
 		parts := formSecretField.FindStringSubmatch(m)
@@ -64,13 +76,82 @@ func RedactSecretsForLog(s string) string {
 	})
 	s = colonSecretField.ReplaceAllStringFunc(s, func(m string) string {
 		parts := colonSecretField.FindStringSubmatch(m)
-		value := strings.Trim(parts[5], `"'`)
+		value := strings.Trim(parts[5], `"'\`)
 		if !isSecretKey(parts[2]) || value == "true" || value == "false" || value == redacted {
 			return m
 		}
-		return parts[1] + parts[2] + parts[3] + parts[4] + redacted
+		// Keep the backslashes that close an enclosing JSON string.
+		tail := parts[5][len(strings.TrimRight(parts[5], `\`)):]
+		return parts[1] + parts[2] + parts[3] + parts[4] + redacted + tail
 	})
 	return redactAuthSchemes(s)
+}
+
+// redactJSONSecretFields masks the string value of every JSON key that
+// looks like a secret, at any level of string nesting. The backslash run
+// before the key's quote gives the nesting level, and the value ends at
+// the first quote that closes a string at that level (or at the end of the
+// text, for a value cut off by maxLogMaskInput). One pass, linear in s.
+func redactJSONSecretFields(s string) string {
+	var out strings.Builder
+	last := 0
+	for _, m := range jsonSecretKey.FindAllStringSubmatchIndex(s, -1) {
+		if m[0] < last {
+			continue // inside a value already masked
+		}
+		run := m[3] - m[2]
+		if !isSecretKey(s[m[4]:m[5]]) || m[7]-m[6] != run || m[11]-m[10] != run {
+			continue
+		}
+		level := escapeLevel(run)
+		end, closeAt := len(s), len(s)
+		for i := m[1]; i < len(s); i++ {
+			if s[i] != '"' {
+				continue
+			}
+			r := 0
+			for i-r-1 >= m[1] && s[i-r-1] == '\\' {
+				r++
+			}
+			if closesString(r, level) {
+				closeAt, end = i-run, i+1
+				break
+			}
+		}
+		out.WriteString(s[last:m[1]])
+		out.WriteString(redacted)
+		out.WriteString(s[closeAt:end])
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// escapeLevel is how many times a quote preceded by run backslashes has
+// been escaped: 0 for ", 1 for \", 2 for \\\", and so on.
+func escapeLevel(run int) int {
+	level := 0
+	for run > 0 {
+		run = (run - 1) / 2
+		level++
+	}
+	return level
+}
+
+// closesString reports whether a quote preceded by r backslashes ends a
+// string at the given escape level, rather than being an escaped quote or
+// a literal backslash inside it.
+func closesString(r, level int) bool {
+	for ; level > 0; level-- {
+		if r%2 == 0 {
+			return true // an unescaped quote at this level ends the enclosing string
+		}
+		r = (r - 1) / 2
+	}
+	return r%2 == 0
 }
 
 // maxLogMaskInput bounds how much upstream text truncateForLog reads, so a

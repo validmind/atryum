@@ -103,3 +103,59 @@ func TestTruncateForLogCapsInputBeforeMasking(t *testing.T) {
 		t.Errorf("secret cut at the cap leaked: %q", got[len(got)-60:])
 	}
 }
+
+// JSON kept as a string inside JSON escapes its quotes (\"api_key\":\"v\"),
+// once per level of nesting.
+func TestRedactSecretsForLogEscapedJSON(t *testing.T) {
+	cases := map[string]string{
+		// MCP tool text content in session history.
+		`{"content":[{"type":"text","text":"{\"access_token\":\"at-escaped-val\",\"token_type\":\"Bearer\"}"}]}`: "at-escaped-val",
+		// An agent's command input.
+		`{"command":"curl -d '{\"api_key\":\"k-curl-val\"}' https://api.example.com"}`: "k-curl-val",
+		// An rpc error that quotes the upstream reply.
+		`{"code":-32000,"message":"upstream said: {\"token\":\"tok-rpc-val\"}"}`: "tok-rpc-val",
+		// Two levels deep.
+		`{"a":"{\"b\":\"{\\\"client_secret\\\":\\\"cs-deep-val\\\"}\"}"}`: "cs-deep-val",
+		// Cut off inside an escaped value.
+		`{"text":"{\"refresh_token\":\"rt-cut-val`: "rt-cut-val",
+		// YAML inside a JSON string.
+		`{"config":"password: \"yaml-esc-pw\"\nuser: bob"}`: "yaml-esc-pw",
+		// Python-style dicts.
+		`{'access_token': 'py-dict-val', 'token_type': 'Bearer'}`: "py-dict-val",
+		// PEM private keys.
+		"key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpemBodyLine1\nMIIEpemBodyLine2\n-----END RSA PRIVATE KEY-----\nnext": "MIIEpemBody",
+		`{"pem":"-----BEGIN PRIVATE KEY-----\nMIIEescPem\n-----END PRIVATE KEY-----"}`:                                   "MIIEescPem",
+		"-----BEGIN EC PRIVATE KEY-----\nMIIEcutPem":                                                                     "MIIEcutPem",
+	}
+	for in, secret := range cases {
+		got := RedactSecretsForLog(in)
+		if strings.Contains(got, secret) {
+			t.Errorf("RedactSecretsForLog(%q) = %q, still contains %q", in, got, secret)
+		}
+	}
+
+	// Structure around the masked value stays, so the line still reads as JSON.
+	want := map[string]string{
+		`{"message":"upstream said: {\"token\":\"tok-rpc-val\",\"token_type\":\"Bearer\"}"}`: `{"message":"upstream said: {\"token\":\"[redacted]\",\"token_type\":\"Bearer\"}"}`,
+		`{"a":"{\"b\":\"{\\\"api_key\\\":\\\"v\\\\\\\"q\\\",\\\"id\\\":1}\"}"}`:              `{"a":"{\"b\":\"{\\\"api_key\\\":\\\"[redacted]\\\",\\\"id\\\":1}\"}"}`,
+		`{"api_key":"a\"b\\","id":"x"}`:                                                      `{"api_key":"[redacted]","id":"x"}`,
+		`{'secret': 'it\'s', 'id': 'x'}`:                                                     `{'secret': '[redacted]', 'id': 'x'}`,
+		"a\n-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\nb":                  "a\n[redacted]\nb",
+	}
+	for in, w := range want {
+		if got := RedactSecretsForLog(in); got != w {
+			t.Errorf("RedactSecretsForLog(%q)\n got %q\nwant %q", in, got, w)
+		}
+	}
+
+	for _, keep := range []string{
+		`{"text":"{\"token_type\":\"Bearer\",\"id\":\"x\"}"}`,
+		`{"text":"{\"name\":\"bob\",\"note\":\"has a \\\"quote\\\"\"}"}`,
+		`{'token_type': 'Bearer', 'id': 'x'}`,
+		"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----",
+	} {
+		if got := RedactSecretsForLog(keep); got != keep {
+			t.Errorf("RedactSecretsForLog(%q) = %q, want it unchanged", keep, got)
+		}
+	}
+}
