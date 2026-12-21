@@ -276,6 +276,7 @@ type CredentialProvider func(ctx context.Context, upstream Upstream) (Upstream, 
 
 type Client struct {
 	httpClient *http.Client
+	network    netguard.Rule
 	nextID     atomic.Int64
 	debug      bool
 
@@ -377,8 +378,26 @@ func (r *Resolver) credential(ctx context.Context, upstream Upstream) (Upstream,
 }
 
 func NewHTTPClient() *Client {
+	return NewGuardedHTTPClient(netguard.RegisteredHost)
+}
+
+// NewGuardedHTTPClient is NewHTTPClient whose connections follow rule:
+// under netguard.PublicOnly, every MCP request to an upstream (initialize,
+// tools/list, tools/call, forwarded methods, their redirects) and every
+// OAuth token exchange and refresh reaches only public addresses, checked
+// when each connection is dialed. Stdio upstreams make no connection and are
+// unaffected.
+func NewGuardedHTTPClient(rule netguard.Rule) *Client {
 	debug := strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "1") || strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "true")
-	return &Client{httpClient: &http.Client{CheckRedirect: netguard.SameHostRedirects}, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
+	return &Client{httpClient: &http.Client{Transport: rule.UpstreamTransport(), CheckRedirect: netguard.SameHostRedirects}, network: rule, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
+}
+
+// Network is the rule the client's connections follow.
+func (c *Client) Network() netguard.Rule {
+	if c == nil {
+		return netguard.RegisteredHost
+	}
+	return c.network
 }
 
 func (r *Resolver) Resolve(name string) (Upstream, error) {
@@ -637,9 +656,10 @@ const oauthTokenRequestTimeout = 30 * time.Second
 // oauthHTTPClient returns the client for token exchange and refresh. The
 // token URL is usually taken from the server's metadata, so the request
 // may only reach the registered upstream's host or a public address, and
-// redirects aren't followed (netguard).
+// redirects aren't followed (netguard). Under netguard.PublicOnly, the
+// registered host isn't trusted either.
 func (c *Client) oauthHTTPClient(upstream Upstream) *http.Client {
-	return netguard.Client(netguard.HostOf(upstream.BaseURL), oauthTokenRequestTimeout)
+	return c.network.Client(netguard.HostOf(upstream.BaseURL), oauthTokenRequestTimeout)
 }
 
 var oauthErrorCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)

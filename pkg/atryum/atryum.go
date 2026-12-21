@@ -404,7 +404,7 @@ func runServer(args []string, o options) error {
 	if err := mcp.CheckConfiguredUpstreams(cfg); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	client := mcp.NewHTTPClient()
+	client := o.upstreamClient()
 	resolver := mcp.NewResolver(serverRepo, cfg).WithCredentials(store.NewRefreshingOAuthCredentialStore(oauthRepo, client))
 	if o.upstreamCredentials != nil {
 		resolver = resolver.WithCredentialProvider(upstreamCredentialProvider(o.upstreamCredentials))
