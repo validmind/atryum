@@ -174,3 +174,56 @@ func TestPlanStatusFastPassRefusesSmuggledArgsAndUnsafeJQ(t *testing.T) {
 		})
 	}
 }
+
+// A Host header keeps curl connected to the trusted origin but can route the
+// request, bearer token included, to another backend behind a Host-routing
+// ingress; a method-override header can turn the GET into a write on servers
+// that honour it. Neither belongs in a plain poll. A command that ends in CR
+// or LF is refused too rather than trimmed into one that passes.
+func TestPlanStatusFastPassRefusesHostAndMethodOverrideHeaders(t *testing.T) {
+	const planID = "plan_2b1c9f8e-8b1f-4c2a-9f6d-1a2b3c4d5e6f"
+	const pollURL = "http://localhost:8080/api/v1/external/plans/" + planID
+	const pollCurl = `curl -fsS -H "Authorization: Bearer $ATRYUM_ACCESS_TOKEN" ` + pollURL
+
+	origins := newPlanOriginSet([]string{"localhost:8080"})
+
+	tests := []struct {
+		name  string
+		input map[string]any
+		want  bool
+	}{
+		// Still fast-passed.
+		{"accept header", map[string]any{"cmd": `curl -fsS -H 'Accept: application/json' ` + pollURL}, true},
+		{"argv accept header", map[string]any{"command": []any{"curl", "-H", "Accept:application/json", pollURL}}, true},
+		{"header named like host", map[string]any{"cmd": `curl -H 'X-Hostname: a' ` + pollURL}, true},
+		{"surrounding spaces", map[string]any{"cmd": "  " + pollCurl + " \t"}, true},
+
+		{"host header", map[string]any{"cmd": `curl -H 'Host: other.internal' ` + pollCurl[5:]}, false},
+		{"host header lower case", map[string]any{"cmd": `curl -H "host: other.internal" ` + pollURL}, false},
+		{"host header mixed case long flag", map[string]any{"cmd": `curl --header 'HoSt:other.internal' ` + pollURL}, false},
+		{"host header empty value", map[string]any{"cmd": `curl -H 'Host:' ` + pollURL}, false},
+		{"argv host header", map[string]any{"command": []any{"curl", "-H", "Host:other.internal", pollURL}}, false},
+		{"argv host header lower case", map[string]any{"command": []any{"curl", "--header", "host:other.internal", pollURL}}, false},
+		{"argv shell wrapper host header", map[string]any{"command": []any{"sh", "-c", `curl -H 'Host: other.internal' ` + pollURL}}, false},
+		{"method override header", map[string]any{"cmd": `curl -H 'X-HTTP-Method-Override: DELETE' ` + pollURL}, false},
+		{"method header", map[string]any{"cmd": `curl -H 'x-http-method: DELETE' ` + pollURL}, false},
+		{"x-method-override header", map[string]any{"cmd": `curl -H 'X-Method-Override: POST' ` + pollURL}, false},
+		{"argv method override header", map[string]any{"command": []any{"curl", "-H", "X-HTTP-Method-Override:DELETE", pollURL}}, false},
+		{"argv x-method-override header", map[string]any{"command": []any{"curl", "-H", "x-method-override:POST", pollURL}}, false},
+
+		{"trailing newline", map[string]any{"cmd": pollCurl + "\n"}, false},
+		{"trailing carriage return", map[string]any{"cmd": pollCurl + "\r"}, false},
+		{"trailing crlf", map[string]any{"cmd": pollCurl + "\r\n"}, false},
+		{"leading newline", map[string]any{"cmd": "\n" + pollCurl}, false},
+		{"bare url trailing newline", map[string]any{"url": pollURL + "\n", "method": "GET"}, false},
+		{"argv shell wrapper trailing newline", map[string]any{"command": []any{"bash", "-c", pollCurl + "\n"}}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := planStatusFastPass(origins, planID, tt.input); got != tt.want {
+				t.Errorf("planStatusFastPass(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}

@@ -1172,6 +1172,18 @@ var (
 	planPollHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 )
 
+// planPollRefusedHeaders are header names (lower case) a poll may not send.
+// Host keeps curl connected to the trusted origin but lets a Host-routing
+// ingress hand the request, bearer token included, to a different backend.
+// The method-override headers turn the GET into another method on servers
+// that honour them.
+var planPollRefusedHeaders = map[string]bool{
+	"host":                   true,
+	"x-http-method-override": true,
+	"x-http-method":          true,
+	"x-method-override":      true,
+}
+
 func planStatusFastPass(origins planOriginSet, planID string, input map[string]any) bool {
 	if len(origins) == 0 || planID == "" || len(input) == 0 {
 		return false
@@ -1252,7 +1264,12 @@ func planStatusPollArgv(origins planOriginSet, planID string, argv []any) bool {
 // bare status URL, or a whitelisted curl GET of it, optionally piped to a
 // jq field selector.
 func planStatusPollValue(origins planOriginSet, planID, value string) bool {
-	text := strings.TrimSpace(value)
+	// A CR or LF is refused, not trimmed: a shell reads a newline as the end
+	// of a command, so trimming would accept text other than what runs.
+	if strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	text := strings.Trim(value, " \t")
 	if text == "" {
 		return false
 	}
@@ -1411,9 +1428,10 @@ func planPollCurlWords(origins planOriginSet, planID string, words []planPollWor
 			i++
 			// A header is a literal Name: value. The name check also keeps
 			// out @file (read headers from a file) and a leading - (a flag);
-			// a "$NAME" expansion may only appear in the value.
+			// a "$NAME" expansion may only appear in the value. Host and
+			// method-override headers are refused by name.
 			name, _, ok := strings.Cut(words[i].text, ":")
-			if !ok || !planPollHeaderNameRe.MatchString(name) {
+			if !ok || !planPollHeaderNameRe.MatchString(name) || planPollRefusedHeaders[strings.ToLower(name)] {
 				return false
 			}
 		case w.text == "-m" || w.text == "--max-time" || w.text == "--connect-timeout":
