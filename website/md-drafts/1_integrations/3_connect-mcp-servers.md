@@ -29,7 +29,7 @@ Use stdio mode for MCP servers that run locally as a subprocess — for example,
     - **Mode** — Select `stdio`.
     - **Command** — The executable that starts the MCP server, such as `npx` or `python`
     - **Args (JSON array)** — Arguments passed to the command. For example: `["-y", "@coo-quack/calc-mcp@latest"]`
-    - **Env (JSON object)** — Environment variables for the subprocess. Use `{}` when none are required.
+    - **Env (JSON object)** — Environment variables for the subprocess, such as the server's API token. Use `{}` when none are required. See [What a stdio server's environment holds](#what-a-stdio-servers-environment-holds).
 
 4. Make sure that **Enabled** is checked, then click **Create Server**.
 
@@ -39,6 +39,42 @@ Use stdio mode for MCP servers that run locally as a subprocess — for example,
 
 :::
 stdio servers do not use OAuth. You will not see a **Connect** button for this mode.
+:::
+
+### What a stdio server's environment holds
+
+A stdio server runs as a separate program, often one you didn't write, so it does not get Atryum's own environment, which holds Atryum's secrets. It gets only:
+
+- A few host variables a process needs to start and find its tools, with no credentials among them: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `TZ`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS` (and on Windows `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `PROGRAMDATA`). This is enough for `npx` and `uvx` to find, download and run a package.
+- Whatever you set in the server's **Env**, which wins over a host variable of the same name.
+- Host variables you name in the server's `ATRYUM_PASSTHROUGH_ENV` setting (see below).
+
+Put the values a server needs, such as its API token, in its **Env**:
+
+```json
+{"SHORTCUT_API_TOKEN": "<token>"}
+```
+
+To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in `ATRYUM_PASSTHROUGH_ENV` in that server's **Env**. Separate names with commas or spaces, and list each one in full: wildcards aren't supported, and a name may hold only letters, digits and underscores, starting with a letter or underscore. Saving a list that breaks either rule is refused.
+
+```json
+{"ATRYUM_PASSTHROUGH_ENV": "HTTPS_PROXY, NO_PROXY"}
+```
+
+Atryum reads this setting itself and does not pass it to the server. A name that isn't set on the host is skipped.
+
+:::
+A stdio server runs as the same operating system user as Atryum, so only run programs you trust. Limiting its environment stops a server from inheriting Atryum's secrets by accident; it does not contain a hostile program, which can still read Atryum's process by other means (for example, through `/proc` on Linux). For a server you don't trust, run it elsewhere and connect it over HTTP.
+:::
+
+:::
+`ATRYUM_PASSTHROUGH_ENV` never passes Atryum's own settings: names starting with `ATRYUM_` or `VM_`, `ANTHROPIC_API_KEY` and `DATABASE_URL`. Saving a server that lists one fails with an error naming it, and an `[[upstreams]]` entry in the config file that lists one stops Atryum from starting. If a server needs one of these values, set it in that server's **Env**.
+:::
+
+Names that look like credentials, such as ones containing `TOKEN`, `SECRET`, `KEY` or `PASSWORD`, or starting with `AWS_`, are allowed, but Atryum logs a warning naming them (never their values) when the server is saved or the config is loaded. Check that you mean to hand that credential to the server.
+
+:::
+**Upgrading:** before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, `NODE_OPTIONS` or an `NPM_CONFIG_*` setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's **Env**, or name each variable in `ATRYUM_PASSTHROUGH_ENV` (each `NPM_CONFIG_*` setting by its full name), then click **Test**.
 :::
 
 ## Add HTTP MCP servers with bearer tokens
@@ -170,7 +206,7 @@ Leave **Bearer Token** blank when using the OAuth **Connect** flow. Atryum hides
 
         - **Command**
         - **Args (JSON array)**
-        - **Env (JSON object)**
+        - **Env (JSON object)** — see [What a stdio server's environment holds](#what-a-stdio-servers-environment-holds)
 
     - For HTTP servers:
 
