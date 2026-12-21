@@ -140,6 +140,12 @@ func (s *Service) refuseDisabledAgent(ctx context.Context, agentID string) error
 	return fmt.Errorf("%w: %s", ErrAgentDisabled, agentID)
 }
 
+// RefuseDisabledAgent is refuseDisabledAgent for callers outside the service:
+// the MCP handler checks it before forwarding a method to the upstream as is.
+func (s *Service) RefuseDisabledAgent(ctx context.Context, agentID string) error {
+	return s.refuseDisabledAgent(ctx, agentID)
+}
+
 // EvaluatorClient is the minimal interface required by the invocation service
 // to call the VM backend for LLM evaluation.
 type EvaluatorClient interface {

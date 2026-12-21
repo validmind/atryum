@@ -2092,6 +2092,16 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 		}
 		h.writeRPCResult(w, req.ID, normalizeToolCallResult(resp.Result, false))
 	default:
+		// Forwarded methods reach the upstream without Invoke, so they check
+		// the agent here: a disabled agent is refused as its tool calls are.
+		if err := h.refuseDisabledAgent(r.Context()); err != nil {
+			if req.IsNotification() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			h.writeRPCErrorStatus(w, http.StatusForbidden, req.ID, -32000, err.Error())
+			return
+		}
 		forwarded, forwardedOK := h.forwardProxyEnvelope(r.Context(), server, req, protocolVersion)
 		if !forwardedOK {
 			if req.IsNotification() {
@@ -5505,6 +5515,24 @@ func inferServerStatus(upstream mcp.Upstream) mcp.ServerStatus {
 func (h *Handler) writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	body, _ := json.Marshal(result)
 	writeJSON(w, http.StatusOK, jsonRPCResponse{JSONRPC: "2.0", ID: id, Result: body})
+}
+
+// disabledAgentRefuser is the service's check that the calling identity does
+// not resolve to a disabled agent.
+type disabledAgentRefuser interface {
+	RefuseDisabledAgent(ctx context.Context, agentID string) error
+}
+
+var _ disabledAgentRefuser = (*invocation.Service)(nil)
+
+// refuseDisabledAgent returns invocation.ErrAgentDisabled when the calling
+// identity resolves to a disabled agent, and nil when the service can't tell.
+func (h *Handler) refuseDisabledAgent(ctx context.Context) error {
+	refuser, ok := h.svc.(disabledAgentRefuser)
+	if !ok {
+		return nil
+	}
+	return refuser.RefuseDisabledAgent(ctx, auth.AgentIDFromContext(ctx))
 }
 
 func (h *Handler) forwardProxyEnvelope(ctx context.Context, server string, envelope mcp.Envelope, protocolVersion string) (mcp.ForwardResult, bool) {
