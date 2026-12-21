@@ -281,7 +281,7 @@ func TestStdioConnectionTestCountsPassthroughCredential(t *testing.T) {
 // A passthrough entry that can't be a variable name is refused, so a glob or
 // a wrong separator fails on save instead of silently passing nothing.
 func TestCheckStdioPassthroughRefusesNonNames(t *testing.T) {
-	for _, list := range []string{"NPM_CONFIG_*", "HTTPS_PROXY;NO_PROXY", "HTTPS_PROXY:NO_PROXY", `"HTTPS_PROXY"`, "A=B", "$HOME"} {
+	for _, list := range []string{"NPM_CONFIG_*", "HTTPS_PROXY;NO_PROXY", "HTTPS_PROXY:NO_PROXY", `"HTTPS_PROXY"`, "A=B", "$HOME", "MY-VAR", "MY.VAR", "MY%VAR", "MY@VAR", "MY+VAR", "MY/VAR", `MY\VAR`, "MY#VAR", "1VAR"} {
 		err := CheckStdioPassthrough("srv", map[string]string{StdioPassthroughEnvKey: list})
 		if err == nil || !strings.Contains(err.Error(), "separated by commas or spaces") {
 			t.Errorf("list %q: err = %v, want a refusal explaining the format", list, err)

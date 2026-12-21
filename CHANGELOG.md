@@ -41,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variable set for Atryum now fails to start or authenticate. Set the value in
   the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
   test the server. List names in full, separated by commas or spaces: a list
-  holding a wildcard or another character a name can't have is refused.
+  holding a wildcard, or a name with anything but letters, digits and
+  underscores (or starting with a digit), is refused.
 
 - The container images run as a non-root user. The release image
   (`Dockerfile.prod`) runs as UID/GID 65532 (`atryum`), the development image

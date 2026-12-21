@@ -55,7 +55,7 @@ Put the values a server needs, such as its API token, in its **Env**:
 {"SHORTCUT_API_TOKEN": "<token>"}
 ```
 
-To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in `ATRYUM_PASSTHROUGH_ENV` in that server's **Env**. Separate names with commas or spaces, and list each one in full: wildcards aren't supported, and saving a list that holds one, or another character a variable name can't have, is refused.
+To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in `ATRYUM_PASSTHROUGH_ENV` in that server's **Env**. Separate names with commas or spaces, and list each one in full: wildcards aren't supported, and a name may hold only letters, digits and underscores, starting with a letter or underscore. Saving a list that breaks either rule is refused.
 
 ```json
 {"ATRYUM_PASSTHROUGH_ENV": "HTTPS_PROXY, NO_PROXY"}
