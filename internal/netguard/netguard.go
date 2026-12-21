@@ -5,9 +5,11 @@
 // be able to make Atryum fetch it.
 //
 // The rule: the host the admin registered is trusted, whatever it resolves
-// to, because internal MCP servers are legitimate. Any other host must
-// resolve to a public address. The cloud metadata address is refused even
-// when it is the registered host. The check runs when the connection is
+// to, because internal MCP servers are legitimate, and so are the login
+// (authorization server) hosts the deployment lists for that server ([server]
+// trusted_login_hosts), for a login server on another internal host. Any
+// other host must resolve to a public address. The cloud metadata address is
+// refused even when it is the registered host or a listed one. The check runs when the connection is
 // dialed, on the exact IP being dialed, so a DNS answer that changes between
 // a check and the connection (DNS rebinding) can't get around it.
 //
@@ -26,7 +28,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // RefusedError is returned when a guarded client won't connect to an address.
@@ -44,7 +50,7 @@ func (e *RefusedError) Error() string {
 		reason, _, _ := strings.Cut(e.Reason, " (embedded in ")
 		return fmt.Sprintf("refused to contact %s (%s): only public addresses are reached", e.Host, reason)
 	}
-	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host and public addresses are reached", e.Host, e.IP, e.Reason)
+	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host, trusted login hosts and public addresses are reached", e.Host, e.IP, e.Reason)
 }
 
 // Rule says which addresses a guarded connection may reach.
@@ -101,14 +107,113 @@ func HostOf(rawURL string) string {
 	return normalizeHost(u.Hostname())
 }
 
+// normalizeHost is host as the transport dials it: lowercased, without a
+// trailing dot, and in ASCII (an IDN's punycode form, which net/http
+// converts to), so a registered mcp.bücher.example matches the dial of
+// mcp.xn--bcher-kva.example. A name IDNA refuses stays lowercased.
 func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if a, err := idna.Lookup.ToASCII(h); err == nil {
+		return a
+	}
+	return h
+}
+
+// trustedLoginHosts maps an MCP server host to the login hosts trusted for
+// it, both normalized, from the deployment's list (ParseHosts).
+var trustedLoginHosts atomic.Pointer[map[string][]string]
+
+// SetTrustedLoginHosts sets the login hosts every client made afterwards
+// trusts as it trusts the registered host, each only for the MCP server host
+// it is listed under. Atryum calls it once at start with [server]
+// trusted_login_hosts, as ParseHosts returned it; nil trusts none.
+func SetTrustedLoginHosts(entries []string) {
+	m := map[string][]string{}
+	for _, e := range entries {
+		server, login, ok := strings.Cut(e, "=")
+		if !ok {
+			continue
+		}
+		k := hostKey(server)
+		m[k] = append(m[k], login)
+	}
+	trustedLoginHosts.Store(&m)
+}
+
+// hostKey is a host as the guard compares it: an IP address in its canonical
+// form, a name normalized.
+func hostKey(h string) string {
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+		return ip.String()
+	}
+	return normalizeHost(h)
+}
+
+// ParseHosts reads a list of trusted login hosts. Each entry is
+// "<mcp server host>=<login host>": the login host is trusted only for
+// requests made for that MCP server. Entries are separated by commas or
+// spaces and returned normalized, as "server=login". Each side is a host name
+// or IP address alone: a scheme, port, path, user or wildcard is an error,
+// since a host is trusted on any port and only by its exact name, and so is a
+// cloud metadata address, which is never reached.
+func ParseHosts(v string) ([]string, error) {
+	var entries []string
+	for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		server, login, ok := strings.Cut(e, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q names no MCP server: give <mcp server host>=<login host>, like mcp.internal.example-bank.com=sso.internal.example-bank.com, so the login host is trusted only for that server", e)
+		}
+		s, err := parseHost(e, server)
+		if err != nil {
+			return nil, err
+		}
+		l, err := parseHost(e, login)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, s+"="+l)
+	}
+	return entries, nil
+}
+
+// parseHost reads one side of a ParseHosts entry e.
+func parseHost(e, h string) (string, error) {
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		// Only an IPv6 address may be bracketed, as in a URL.
+		inner := h[1 : len(h)-1]
+		ip := net.ParseIP(inner)
+		if ip == nil || !strings.Contains(inner, ":") {
+			return "", fmt.Errorf("%q: %q isn't a host name: only an IPv6 address goes in brackets", e, h)
+		}
+		return checkIP(e, ip)
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return checkIP(e, ip)
+	}
+	if strings.ContainsAny(h, ":/@*?#[]%\\=") {
+		return "", fmt.Errorf("%q: %q isn't a host name: give the host alone, like sso.internal.example-bank.com, without a scheme, port, path or wildcard", e, h)
+	}
+	n := normalizeHost(h)
+	if n == "" || strings.HasPrefix(n, ".") || strings.Contains(n, "..") {
+		return "", fmt.Errorf("%q: %q isn't a host name", e, h)
+	}
+	return n, nil
+}
+
+// checkIP refuses an address the guard never dials even for a trusted host.
+func checkIP(e string, ip net.IP) (string, error) {
+	if reason := refusal(ip, true); reason != "" {
+		return "", fmt.Errorf("%q: %s is a %s, which Atryum never reaches", e, ip, reason)
+	}
+	return ip.String(), nil
 }
 
 // Client returns an HTTP client for URLs taken from upstream-controlled
 // metadata. trustedHost is the hostname of the upstream the admin registered
 // (HostOf(upstream.BaseURL)); it is compared by name, so the same host on
-// another port is trusted too. The client never follows redirects (a 3xx is
+// another port is trusted too. So are the login hosts the deployment lists
+// for that server (SetTrustedLoginHosts), as they were when the client was
+// made. The client never follows redirects (a 3xx is
 // returned as is) and connects directly, without a proxy, because the guard
 // has to see the address it connects to.
 func Client(trustedHost string, timeout time.Duration) *http.Client {
@@ -116,11 +221,14 @@ func Client(trustedHost string, timeout time.Duration) *http.Client {
 }
 
 // Client is the package Client under rule r: under PublicOnly, trustedHost
-// is ignored and only public addresses are reached.
+// and the trusted login hosts are ignored and only public addresses are
+// reached.
 func (r Rule) Client(trustedHost string, timeout time.Duration) *http.Client {
 	g := guard{trusted: normalizeHost(trustedHost), rule: r}
 	if r == PublicOnly {
 		g.trusted = ""
+	} else if m := trustedLoginHosts.Load(); m != nil {
+		g.listed = (*m)[hostKey(trustedHost)]
 	}
 	return &http.Client{
 		Timeout: timeout,
@@ -179,7 +287,27 @@ func (r Rule) UpstreamTransport() http.RoundTripper {
 
 type guard struct {
 	trusted string
+	listed  []string // login hosts trusted for this server, normalized; never set under PublicOnly
 	rule    Rule
+}
+
+// isListed says host, normalized, is a trusted login host. An IP address
+// matches in any of its spellings.
+func (g guard) isListed(host string) bool {
+	ip := net.ParseIP(host)
+	for _, h := range g.listed {
+		h = strings.Trim(h, "[]")
+		if ip != nil {
+			if l := net.ParseIP(h); l != nil && l.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if n := normalizeHost(h); n != "" && n == host {
+			return true
+		}
+	}
+	return false
 }
 
 func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -194,7 +322,7 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 		// the resolver failing for "".
 		return nil, &RefusedError{Host: addr, IP: "none", Reason: "no host", rule: g.rule}
 	}
-	trusted := g.rule != PublicOnly && g.trusted != "" && host == g.trusted
+	trusted := g.rule != PublicOnly && ((g.trusted != "" && host == g.trusted) || g.isListed(host))
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}

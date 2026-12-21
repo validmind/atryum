@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[server] trusted_login_hosts` (or `ATRYUM_TRUSTED_LOGIN_HOSTS`,
+  comma-separated) lists login (authorization server) hosts that OAuth
+  discovery, client registration and token requests may reach besides an MCP
+  server's own host. Use it when an internal MCP server signs people in on
+  another internal host (`mcp.internal` with `sso.internal`), which the
+  refusal of internal addresses below otherwise blocks with no workaround.
+  Each entry is `<mcp server host>=<login host>`, such as
+  `mcp.internal=sso.internal`: the login host is trusted only for requests
+  made for that MCP server, never for the others. Each side is a host name or
+  IP address, matched by name (case, trailing dot and IDN spelling don't
+  matter) on any port, whatever it resolves to. An entry without an MCP
+  server, a scheme, port, path or wildcard, or a cloud metadata address fails
+  startup; a name that resolves to the metadata address is still refused.
+  Under `WithPublicUpstreamsOnly` the list doesn't apply: every host must be
+  public.
+- Host names with non-ASCII letters now match in their ASCII (punycode) form,
+  for the registered upstream host as for a listed login host: an upstream
+  registered as `mcp.bücher.example` was refused on its own host, since
+  Go's HTTP client dials `mcp.xn--bcher-kva.example`.
+
 - Stored upstream credentials can be encrypted at rest. Set
   `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`) to a 32-byte base64 or
   hex key and auth tokens, env and header values, OAuth client secrets, and
@@ -105,7 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upstream follow redirects only within its own host, and never from
   `https` to `http`. **Connect** names the
   refused host in its error. An authorization server on another internal
-  host than the upstream's is now refused, including a token URL set by hand.
+  host than the upstream's is now refused, including a token URL set by hand,
+  unless it is listed in `[server] trusted_login_hosts` (see Added).
 - Errors from OAuth client registration and token exchange or refresh no
   longer carry the remote server's reply. A registration or token endpoint on
   an internal address of the registered host could otherwise be read back

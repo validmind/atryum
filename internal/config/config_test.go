@@ -239,3 +239,59 @@ func TestLoadRequestBodyLimitsWarnsOnBadEnv(t *testing.T) {
 		t.Fatalf("log = %q", buf.String())
 	}
 }
+
+// Shortcut story 20357: [server] trusted_login_hosts, or
+// ATRYUM_TRUSTED_LOGIN_HOSTS instead, is read normalized, and an entry that
+// isn't a bare host fails Load.
+func TestLoadTrustedLoginHosts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "atryum.toml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "")
+	write("[server]\ntrusted_login_hosts = [\"mcp.internal.example-bank.com=SSO.internal.example-bank.com.\", \"mcp.internal.example-bank.com=idp.internal.example-bank.com\"]\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedLoginHosts, " "); got != "mcp.internal.example-bank.com=sso.internal.example-bank.com mcp.internal.example-bank.com=idp.internal.example-bank.com" {
+		t.Errorf("toml: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "mcp.internal.example-bank.com=login.internal.example-bank.com, 10.4.0.5=10.4.0.12")
+	if cfg, err = Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedLoginHosts, " "); got != "mcp.internal.example-bank.com=login.internal.example-bank.com 10.4.0.5=10.4.0.12" {
+		t.Errorf("env: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "")
+	write("[server]\ntrusted_login_hosts = [\"mcp.internal.example-bank.com=https://sso.internal.example-bank.com:8443\"]\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "trusted_login_hosts") {
+		t.Errorf("a URL: want an error naming trusted_login_hosts, got %v", err)
+	}
+
+	// A bad env value names the env var, not a TOML key the file may not have.
+	write("[server]\n")
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "mcp.internal.example-bank.com=idp.internal.example-bank.com:443")
+	_, err = Load(path)
+	if err == nil || !strings.Contains(err.Error(), "ATRYUM_TRUSTED_LOGIN_HOSTS") || strings.Contains(err.Error(), "[server]") {
+		t.Errorf("a bad env value: want an error naming ATRYUM_TRUSTED_LOGIN_HOSTS only, got %v", err)
+	}
+
+	// A bare entry fails with the form to use; a metadata address fails (F2).
+	t.Setenv("ATRYUM_TRUSTED_LOGIN_HOSTS", "")
+	write("[server]\ntrusted_login_hosts = [\"sso.internal.example-bank.com\"]\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "<mcp server host>=<login host>") {
+		t.Errorf("a bare entry: want an error showing the form, got %v", err)
+	}
+	write("[server]\ntrusted_login_hosts = [\"mcp.internal.example-bank.com=169.254.169.254\"]\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "169.254.169.254") || !strings.Contains(err.Error(), "trusted_login_hosts") {
+		t.Errorf("a metadata address: want an error naming the entry, got %v", err)
+	}
+}
