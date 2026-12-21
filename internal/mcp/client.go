@@ -759,7 +759,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
 		if isMissingSessionRPCError(rpcResp.Error) {
-			c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			if c.debug {
+				c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			}
 			if retryErr := c.reinitializeRequiredHTTPSession(ctx, upstream, result.SessionID); retryErr != nil {
 				c.debugf("upstream http tools.call session retry init failed server=%s session=%q err=%v", upstream.Name, result.SessionID, retryErr)
 				return InvokeResult{}, retryErr
@@ -777,7 +779,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 		}
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
-		c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		if c.debug {
+			c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		}
 		return InvokeResult{StatusCode: result.StatusCode, Body: rpcResp.Error, Failed: true}, nil
 	}
 	bodyBytes := rpcResp.Result
@@ -1082,7 +1086,9 @@ func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, p
 		c.debugf("connection test http transport error server=%s err=%v", upstream.Name, err)
 		return false, err
 	}
-	c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	if c.debug {
+		c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	}
 	if result.StatusCode >= http.StatusBadRequest {
 		c.clearSession(sessionKey(ctx, upstream))
 		return false, fmt.Errorf("upstream initialize using MCP %s failed: http %d: %s", protocolVersion, result.StatusCode, extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
@@ -1870,14 +1876,4 @@ func debugStringPtr(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-// truncateForLog shortens upstream text for a debug line and masks any
-// credential in it (RedactSecretsForLog).
-func truncateForLog(b []byte, max int) string {
-	s := RedactSecretsForLog(strings.TrimSpace(string(b)))
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
 }

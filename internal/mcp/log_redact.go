@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -23,9 +24,14 @@ const redacted = "[redacted]"
 const secretKeyPattern = `[A-Za-z0-9_.-]*(?i:token|secret|passw(?:or)?d|api[_-]?key|apikey|authorization|code_verifier|credential|private[_-]?key)[A-Za-z0-9_.-]*`
 
 var (
-	jsonSecretField = regexp.MustCompile(`"(` + secretKeyPattern + `)"(\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	// The closing quote is optional so a value cut off by maxLogMaskInput
+	// is still masked.
+	jsonSecretField = regexp.MustCompile(`"(` + secretKeyPattern + `)"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)`)
 	formSecretField = regexp.MustCompile(`(^|[?&\s])(` + secretKeyPattern + `)=([^&\s"]+)`)
-	authScheme      = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})`)
+	// Header and YAML style: "X-Api-Key: v", "password: v",
+	// "Authorization: Token v". The scheme word is kept.
+	colonSecretField = regexp.MustCompile(`(^|[\s,;{(\["'])(` + secretKeyPattern + `)(\s*:[ \t]*)((?i:bearer|basic|token|digest|negotiate)[ \t]+)?("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;]+)`)
+	authScheme       = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})`)
 )
 
 func isSecretKey(name string) bool {
@@ -56,7 +62,43 @@ func RedactSecretsForLog(s string) string {
 		}
 		return parts[1] + parts[2] + "=" + redacted
 	})
+	s = colonSecretField.ReplaceAllStringFunc(s, func(m string) string {
+		parts := colonSecretField.FindStringSubmatch(m)
+		value := strings.Trim(parts[5], `"'`)
+		if !isSecretKey(parts[2]) || value == "true" || value == "false" || value == redacted {
+			return m
+		}
+		return parts[1] + parts[2] + parts[3] + parts[4] + redacted
+	})
 	return redactAuthSchemes(s)
+}
+
+// maxLogMaskInput bounds how much upstream text truncateForLog reads, so a
+// large reply costs no more than this to mask.
+const maxLogMaskInput = 4096
+
+// truncateForLog shortens upstream text for a debug line and masks any
+// credential in it (RedactSecretsForLog). Only the first maxLogMaskInput
+// bytes are read, and max is capped at the same size.
+func truncateForLog(b []byte, max int) string {
+	b = bytes.TrimSpace(b)
+	if max > maxLogMaskInput {
+		max = maxLogMaskInput
+	}
+	if len(b) > maxLogMaskInput {
+		b = b[:maxLogMaskInput]
+	}
+	s := RedactSecretsForLog(string(b))
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "…"
+}
+
+// TruncateForLog is truncateForLog for other packages' debug lines: it
+// shortens upstream text to max bytes and masks any credential in it.
+func TruncateForLog(b []byte, max int) string {
+	return truncateForLog(b, max)
 }
 
 // redactAuthSchemes masks the credential after "Bearer " or "Basic ",
@@ -137,7 +179,7 @@ func redactURLForLog(raw string) string {
 	return u.String()
 }
 
-var secretKeyName = regexp.MustCompile(`^` + secretKeyPattern + `$|^(?i:key|sig|signature|code)$`)
+var secretKeyName = regexp.MustCompile(`^` + secretKeyPattern + `$|^(?i:key|sig|signature|code|x-amz-signature|x-goog-signature)$`)
 
 func isSecretKeyName(name string) bool {
 	return secretKeyName.MatchString(name) && isSecretKey(name)

@@ -30,3 +30,76 @@ func TestRedactSecretsForLog(t *testing.T) {
 		t.Errorf("non-secret fields should stay: %q", got)
 	}
 }
+
+func TestRedactSecretsForLogHeaderAndYAMLStyle(t *testing.T) {
+	cases := map[string]string{
+		"bad header X-Api-Key: xak-header-val":           "xak-header-val",
+		"password: yaml-pw-val\nuser: bob":               "yaml-pw-val",
+		`password: "quoted pw val"`:                      "quoted pw val",
+		"Authorization: Token tok-scheme-val":            "tok-scheme-val",
+		`{"header":"Authorization: Token tok-in-json"}`:  "tok-in-json",
+		"client_secret:cs-nospace-val, next=1":           "cs-nospace-val",
+		"Authorization: Bearer abc-bearer-header-val":    "abc-bearer-header-val",
+		`{"pad":"x","api_key":"unterminated-secret-valu`: "unterminated-secret-valu",
+	}
+	for in, secret := range cases {
+		got := RedactSecretsForLog(in)
+		if strings.Contains(got, secret) {
+			t.Errorf("RedactSecretsForLog(%q) = %q, still contains %q", in, got, secret)
+		}
+	}
+	if got := RedactSecretsForLog("Authorization: Token tok-scheme-val"); got != "Authorization: Token [redacted]" {
+		t.Errorf("scheme word should stay: %q", got)
+	}
+	for _, keep := range []string{"token_type: Bearer", "has_secret: true", "content_type: application/json", "token_url: https://sso.example/token"} {
+		if got := RedactSecretsForLog(keep); got != keep {
+			t.Errorf("RedactSecretsForLog(%q) = %q, want it unchanged", keep, got)
+		}
+	}
+}
+
+func TestRedactURLForLogMasksSignedURLs(t *testing.T) {
+	got := redactURLForLog("https://bucket.s3.amazonaws.com/obj?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=amzsigval123&X-Amz-Security-Token=amztok456")
+	for _, secret := range []string{"amzsigval123", "amztok456"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("redactURLForLog kept %q: %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "X-Amz-Algorithm=AWS4-HMAC-SHA256") {
+		t.Errorf("non-secret query params should stay: %s", got)
+	}
+}
+
+func TestTruncateForLogCapsInputBeforeMasking(t *testing.T) {
+	// Small bodies: same output as masking then truncating the whole text.
+	for _, body := range []string{
+		`  {"access_token":"a1","token_type":"Bearer"}  `,
+		strings.Repeat("y", 700),
+		`{"error":"bad","client_secret":"` + strings.Repeat("s", 900) + `"}`,
+	} {
+		want := RedactSecretsForLog(strings.TrimSpace(body))
+		if len(want) > 600 {
+			want = want[:600] + "…"
+		}
+		if got := truncateForLog([]byte(body), 600); got != want {
+			t.Errorf("truncateForLog changed small-body output:\n got %q\nwant %q", got, want)
+		}
+	}
+
+	// A large body is read only up to maxLogMaskInput bytes.
+	huge := []byte(strings.Repeat("z", 1<<20) + `"api_key":"past-the-cap-secret"`)
+	got := truncateForLog(huge, 600)
+	if len(got) > 600+len("…") {
+		t.Errorf("output not truncated: %d bytes", len(got))
+	}
+	if got := truncateForLog(huge, 1<<21); len(got) > maxLogMaskInput+len("…") {
+		t.Errorf("max must be capped at maxLogMaskInput, got %d bytes", len(got))
+	}
+
+	// A secret cut off by the cap is still masked.
+	pad := strings.Repeat("p", maxLogMaskInput-len(`{"pad":"","api_key":"`)-8)
+	cut := []byte(`{"pad":"` + pad + `","api_key":"straddle-secret-value"}`)
+	if got := truncateForLog(cut, maxLogMaskInput); strings.Contains(got, "straddle") {
+		t.Errorf("secret cut at the cap leaked: %q", got[len(got)-60:])
+	}
+}

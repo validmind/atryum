@@ -49,13 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint's raw reply, access and refresh tokens included; they now log the
   status, reply size, token type, expiry, scope, which tokens came back, and
   the OAuth `error` code of a failed reply. Every MCP debug line (and the
-  OAuth discovery and registration lines) masks values that look like
-  credentials: JSON fields and parameters named like a token, secret,
-  password or API key, and the value after `Bearer` or `Basic`, so an
-  upstream error that echoes a header back doesn't reach the log. Upstream
-  URLs are logged without a user-info password or secret-named query values,
-  and stdio arguments without the value of a secret-named flag
-  (`--api-key ...`, `--token=...`).
+  OAuth discovery and registration lines, and the AI evaluation line that
+  logs a session's earlier tool calls) masks values that look like
+  credentials: JSON fields, parameters and `Header: value` lines named like a
+  token, secret, password or API key, and the value after `Bearer` or
+  `Basic`, so an upstream error that echoes a header back doesn't reach the
+  log. Upstream URLs are logged without a user-info password or secret-named
+  query values (`api_key=`, `X-Amz-Signature=`), and stdio arguments without
+  the value of a secret-named flag (`--api-key ...`, `--token=...`). Only the
+  first 4 KB of an upstream reply is read for a debug line.
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each

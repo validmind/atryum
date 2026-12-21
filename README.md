@@ -282,7 +282,7 @@ Or in TOML:
 skip_verify = true
 ```
 
-Debug lines never carry credentials: OAuth token replies are logged as metadata (status, size, token type, expiry, scope), and tokens, secrets, API keys and `Authorization` values in upstream replies, URLs and stdio arguments are shown as `[redacted]`.
+Debug lines never carry credentials: OAuth token replies are logged as metadata (status, size, token type, expiry, scope), and tokens, secrets, API keys and `Authorization` values in upstream replies, URLs, stdio arguments and logged session history are shown as `[redacted]`.
 
 When `skip_verify` is on, no bearer is required, no claims are parsed, and no agent identity is set on the request. Local debugging only — do not enable in shared environments.
 
