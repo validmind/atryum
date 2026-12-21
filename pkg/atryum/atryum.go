@@ -535,6 +535,11 @@ func runServer(args []string, o options) error {
 		log.Printf("inbound auth disabled (no [[auth]] section configured)")
 	}
 	handler.SetAPIKeyAuth(cfg.APIKey)
+	handler.SetRequestBodyLimits(cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	ceiling, apiLimit := handler.RequestBodyLimits()
+	for _, line := range bodyLimitLogLines(ceiling, apiLimit, cfg.Server.MaxAPIRequestBodyBytes) {
+		log.Print(line)
+	}
 	if cfg.APIKey.Enabled() {
 		log.Printf("api key auth enabled for /invocations/{agent_id} and /agent_ids")
 	} else {
@@ -647,6 +652,18 @@ func runServer(args []string, o options) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	return nil
+}
+
+// bodyLimitLogLines are the startup lines for the request body limits in
+// effect (ceiling, api), with a warning when the configured API limit
+// (configuredAPI, 0 when unset) is above the ceiling: the ceiling is applied
+// first, so the configured API limit then has no effect.
+func bodyLimitLogLines(ceiling, api, configuredAPI int64) []string {
+	lines := []string{fmt.Sprintf("request body limits: %d bytes on every route and the agent routes, %d bytes on the operator API", ceiling, api)}
+	if configuredAPI > ceiling {
+		lines = append(lines, fmt.Sprintf("WARNING: max_api_request_body_bytes (%d) is above max_request_body_bytes (%d); the ceiling applies", configuredAPI, ceiling))
+	}
+	return lines
 }
 
 // tracedHandler opens a root span per request, except for health probes:
