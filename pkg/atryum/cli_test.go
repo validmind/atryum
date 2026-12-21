@@ -568,3 +568,29 @@ func TestHooksInstallReplacesEntriesFromSetupClaude(t *testing.T) {
 		}
 	}
 }
+
+// Creating an agent takes an admin, so no CLI text tells a member to create
+// one without saying so.
+func TestCLICopySaysAgentCreateIsForAdmins(t *testing.T) {
+	isolateHome(t)
+	srv := newFakeAtryum(t, nil)
+	var out bytes.Buffer
+	io := cliIO{out: &out, in: bufio.NewReader(strings.NewReader(""))}
+	if err := runAgent([]string{"list", "--url", srv.srv.URL}, io); err != nil {
+		t.Fatalf("agent list: %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, "No agents visible") || !strings.Contains(got, "An admin can create one") {
+		t.Fatalf("empty agent list should say an admin creates agents, got %q", got)
+	}
+	if u := agentUsage(); !strings.Contains(u, "admins only") {
+		t.Fatalf("agent usage should mark create as admins only:\n%s", u)
+	}
+	if u := setupClaudeUsage(); strings.Count(u, "admins only") < 2 {
+		t.Fatalf("setup claude usage should say creating the agent is admins only:\n%s", u)
+	}
+	srv.createForbidden = true
+	err := runSetupClaude([]string{"--url", srv.srv.URL, "--agent", "Mine", "--yes"}, io)
+	if err == nil || !strings.Contains(err.Error(), "atryum setup claude --agent NAME") {
+		t.Fatalf("refused create should point at setup claude --agent, got %v", err)
+	}
+}

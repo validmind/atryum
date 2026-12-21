@@ -121,3 +121,41 @@ func TestAuthorizerCanLetMembersCreateAgents(t *testing.T) {
 		t.Fatalf("member delete should be 403, got %d", w.Code)
 	}
 }
+
+// The other ways to an agent identity stay with admins too: the bulk sync,
+// and adding or removing an agent's owners (an owner can issue its keys).
+func TestMemberCannotSyncAgentsOrManageOwners(t *testing.T) {
+	r := newIdentityRig(t)
+	owner := r.token("member-1", false)
+	other := r.token("member-2", false)
+	ownerID := decode[MeResponse](t, r.do(http.MethodGet, "/api/v1/me", owner, "")).UserID
+	otherID := decode[MeResponse](t, r.do(http.MethodGet, "/api/v1/me", other, "")).UserID
+	ctx := context.Background()
+	const id = "owned-by-member"
+	if err := r.agents.Create(ctx, store.AgentRecord{ID: id, VMCUID: id, VMName: "Mine", AgentIDs: "[]", Enabled: true}); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	if err := r.members.Add(ctx, id, ownerID, store.AgentMemberRoleOwner); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	if w := r.do(http.MethodPost, "/api/v1/agents/sync", owner, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("member sync should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := r.do(http.MethodPost, "/api/v1/agents/"+id+"/members", owner, `{"user_id":"`+otherID+`"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("owner adding an owner should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := r.do(http.MethodDelete, "/api/v1/agents/"+id+"/members/"+ownerID, owner, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("owner removing an owner should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	// Saving settings runs the same sync, and a Claude Managed Agent session
+	// is registered against an agent.
+	if w := r.do(http.MethodPut, "/api/v1/settings", owner, `{"org_cuid":"o","agent_record_type_slug":"s"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("member saving settings should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := r.do(http.MethodPost, "/api/v1/managed-agents/sessions", owner, `{}`); w.Code != http.StatusForbidden {
+		t.Fatalf("member registering a managed agent session should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	if ok, _ := r.members.IsMember(ctx, id, otherID); ok {
+		t.Fatal("a refused add must not add the user")
+	}
+}

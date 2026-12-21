@@ -144,7 +144,7 @@ func (c *atryumClient) createAgent(ctx context.Context, name, description string
 	}, &resp)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
-		return resp, fmt.Errorf("%w (only an admin can create agents: ask an admin to create the agent and add you to it, then pick it with --agent)", err)
+		return resp, fmt.Errorf("%w (only an admin can create agents: ask an admin to create the agent and add you to it, then pick it with `atryum setup claude --agent NAME`)", err)
 	}
 	return resp, err
 }
