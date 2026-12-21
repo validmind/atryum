@@ -90,8 +90,9 @@ func RedactSecretsForLog(s string) string {
 // redactJSONSecretFields masks the string value of every JSON key that
 // looks like a secret, at any level of string nesting. The backslash run
 // before the key's quote gives the nesting level, and the value ends at
-// the first quote that closes a string at that level (or at the end of the
-// text, for a value cut off by maxLogMaskInput). One pass, linear in s.
+// the first quote that closes a string at that level (or, for a value cut
+// off by maxLogMaskInput or with no closing quote, at the next raw line
+// break or the end of the text). One pass, linear in s.
 func redactJSONSecretFields(s string) string {
 	var out strings.Builder
 	last := 0
@@ -106,6 +107,13 @@ func redactJSONSecretFields(s string) string {
 		level := escapeLevel(run)
 		end, closeAt := len(s), len(s)
 		for i := m[1]; i < len(s); i++ {
+			if s[i] == '\n' {
+				// A raw line break is never inside a JSON string, at any
+				// level: the value was cut off. Mask up to the line, so the
+				// scan doesn't run on to the next key's quote.
+				closeAt, end = i, i
+				break
+			}
 			if s[i] != '"' {
 				continue
 			}

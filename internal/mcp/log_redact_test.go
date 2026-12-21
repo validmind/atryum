@@ -159,3 +159,17 @@ func TestRedactSecretsForLogEscapedJSON(t *testing.T) {
 		}
 	}
 }
+
+// A secret value with no closing quote (cut off, or broken JSON) ends at the
+// line break: a raw newline is never inside a JSON string, so the value scan
+// must not run on to the next key's quote and expose that key's value.
+func TestRedactSecretsForLogStopsAtLineBreak(t *testing.T) {
+	in := "{\"token\":\"abc\n{\"access_token\":\"LEAK1\"}"
+	got := RedactSecretsForLog(in)
+	if strings.Contains(got, "LEAK1") || strings.Contains(got, "abc") {
+		t.Errorf("RedactSecretsForLog(%q) = %q, leaks a secret", in, got)
+	}
+	if !strings.Contains(got, "\n") {
+		t.Errorf("RedactSecretsForLog(%q) = %q, lost the line break", in, got)
+	}
+}

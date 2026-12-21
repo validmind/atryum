@@ -44,20 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Debug logs (`ATRYUM_MCP_DEBUG=1`) no longer print OAuth tokens or other
-  credentials. The token exchange and refresh used to log the token
-  endpoint's raw reply, access and refresh tokens included; they now log the
-  status, reply size, token type, expiry, scope, which tokens came back, and
-  the OAuth `error` code of a failed reply. Every MCP debug line (and the
-  OAuth discovery and registration lines, and the AI evaluation line that
-  logs a session's earlier tool calls) masks values that look like
-  credentials: JSON fields, parameters and `Header: value` lines named like a
-  token, secret, password or API key, and the value after `Bearer` or
-  `Basic`, so an upstream error that echoes a header back doesn't reach the
-  log. Upstream URLs are logged without a user-info password or secret-named
-  query values (`api_key=`, `X-Amz-Signature=`), and stdio arguments without
-  the value of a secret-named flag (`--api-key ...`, `--token=...`). Only the
-  first 4 KB of an upstream reply is read for a debug line.
+- Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
+  token exchange and refresh used to log the token endpoint's raw reply,
+  access and refresh tokens included; they now log the status, reply size,
+  token type, expiry, scope, which tokens came back, and the OAuth `error`
+  code of a failed reply. Other debug lines are masked on a best-effort
+  basis: every MCP debug line (and the OAuth discovery and registration
+  lines, and the AI evaluation line that logs a session's earlier tool
+  calls) masks values in common credential shapes: JSON fields, parameters
+  and `Header: value` lines named like a token, secret, password or API key,
+  and the value after `Bearer` or `Basic`, so an upstream error that echoes
+  a header back doesn't reach the log. Upstream URLs are logged without a
+  user-info password or secret-named query values (`api_key=`,
+  `X-Amz-Signature=`), and stdio arguments without the value of a
+  secret-named flag (`--api-key ...`, `--token=...`). Only the first 4 KB of
+  an upstream reply is read for a debug line. Debug output can still contain
+  tool inputs and outputs, so turn it on only while troubleshooting and treat
+  its logs as sensitive.
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each
