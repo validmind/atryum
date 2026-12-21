@@ -247,6 +247,8 @@ After first-run bootstrap, edit MCP servers through the UI/API; TOML `[[upstream
 
 The operator-token sign-in (`POST /api/v1/auth/operator-token`) takes at most 4 KiB. A value of 0 or less keeps the default. Atryum logs the limits in effect at startup, warns when the API limit is above the ceiling, and warns about and ignores an environment value that isn't a whole number of bytes.
 
+**Reply size limits.** Atryum also caps what it reads back from servers it calls, so a broken or hostile server can't exhaust its memory with an endless reply: 10 MiB for an MCP server's reply to a tool call or tool list (on HTTP or stdio), an LLM provider's reply to the judge and a ValidMind backend reply, and 1 MiB for OAuth metadata, client registration and token replies. A reply over its cap fails that one call with an error saying the reply is larger than the limit. These caps are fixed.
+
 When `backend.base_url` is empty, the ValidMind backend connection check is skipped for local standalone runs. When it is set, startup fails if credentials are missing or `GET /api/atryum/unstable/connection` is rejected. Environment variables override TOML: `VM_BASE_URL`, `VM_MACHINE_KEY`, `VM_MACHINE_SECRET`, and `VM_CONNECTION_TIMEOUT_SECONDS`.
 
 ## Running

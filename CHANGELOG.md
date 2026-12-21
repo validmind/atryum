@@ -22,7 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Changed
+
+- A tool result is no longer marked failed because its text contains "not
+  found". Only a JSON-RPC error, `isError: true` or an HTTP error status marks
+  a tool call failed. A server that reports errors only in plain text now shows
+  those calls as succeeded.
+
 ### Security
+
+- Replies from servers Atryum calls are size-capped: 10 MiB for MCP results
+  (HTTP and stdio), LLM judge replies and ValidMind backend replies, 1 MiB for
+  OAuth metadata, client registration and token replies. A reply over its cap
+  fails that call instead of being read into memory whole.
+- On stdio, Atryum takes only the reply whose id matches the request it sent;
+  replies for other ids are skipped.
 
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered

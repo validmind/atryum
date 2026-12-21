@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/config"
 	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/version"
@@ -606,7 +607,10 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token exchange: the token endpoint's %w", err)
+	}
 	c.debugf("oauth token exchange response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token exchange")
 }
@@ -641,7 +645,10 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token refresh: the token endpoint's %w", err)
+	}
 	c.debugf("oauth token refresh response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token refresh")
 }
@@ -904,13 +911,15 @@ func (c *Client) doHTTPEnvelope(ctx context.Context, upstream Upstream, body []b
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if sessionExpired {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+		if err != nil {
+			return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
+		}
 		return ForwardResult{StatusCode: resp.StatusCode, Body: bodyBytes, ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionExpired: true, SessionID: sessionID}, nil
 	}
 	respBody := new(bytes.Buffer)
-	_, err = respBody.ReadFrom(resp.Body)
-	if err != nil {
-		return ForwardResult{}, err
+	if _, err = respBody.ReadFrom(bodycap.Reader(resp.Body, bodycap.Result)); err != nil {
+		return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
 	}
 	return ForwardResult{StatusCode: resp.StatusCode, Body: respBody.Bytes(), ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionID: sessionID}, nil
 }
@@ -1184,24 +1193,26 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	}()
 
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readRPC(reader, initID); err != nil {
 		return InvokeResult{}, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/call", map[string]any{
+	callID := c.nextRPCID()
+	if err := writeRPC(stdin, callID, "tools/call", map[string]any{
 		"name":      tool,
 		"arguments": input,
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readRPC(reader, callID)
 	if err != nil {
 		if stderr.Len() > 0 {
 			return InvokeResult{}, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
@@ -1245,21 +1256,23 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return nil, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readRPC(reader, initID); err != nil {
 		return nil, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/list", map[string]any{}); err != nil {
+	listID := c.nextRPCID()
+	if err := writeRPC(stdin, listID, "tools/list", map[string]any{}); err != nil {
 		return nil, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readRPC(reader, listID)
 	if err != nil {
 		if stderr.Len() > 0 {
 			return nil, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
@@ -1455,7 +1468,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
@@ -1463,7 +1477,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readRPC(reader, initID); err != nil {
 		message := err.Error()
 		if stderr.Len() > 0 {
 			message = strings.TrimSpace(stderr.String())
@@ -1728,9 +1742,14 @@ func writeRPC(w interface{ Write([]byte) (int, error) }, id int64, method string
 	return err
 }
 
-func readRPC(reader *bufio.Reader) (rpcResponse, error) {
+// readRPC returns the stdio reply to request wantID. Lines that aren't JSON,
+// notifications and replies carrying another id are skipped; an error with
+// a null id (the server couldn't read the request) is returned as the reply.
+// A line longer than bodycap.Result fails the call.
+func readRPC(reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	want := json.RawMessage(strconv.FormatInt(wantID, 10))
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readLine(reader, bodycap.Result)
 		if err != nil {
 			return rpcResponse{}, err
 		}
@@ -1738,14 +1757,32 @@ func readRPC(reader *bufio.Reader) (rpcResponse, error) {
 		if len(line) == 0 {
 			continue
 		}
+		switch classifyJSONRPCResponsePayload(line, want) {
+		case jsonRPCResponseIDMatch, jsonRPCResponseNullIDError:
+		default:
+			continue
+		}
 		var resp rpcResponse
 		if err := json.Unmarshal(line, &resp); err != nil {
 			continue
 		}
-		if len(resp.ID) == 0 && len(resp.Result) == 0 && len(resp.Error) == 0 {
+		return resp, nil
+	}
+}
+
+// readLine reads one newline-terminated line of at most max bytes.
+func readLine(reader *bufio.Reader, max int64) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if int64(len(line)+len(chunk)) > max {
+			return nil, fmt.Errorf("stdio upstream: %w (%d bytes)", bodycap.ErrTooLarge, max)
+		}
+		line = append(line, chunk...)
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		return resp, nil
+		return line, err
 	}
 }
 
@@ -1764,9 +1801,6 @@ func looksLikeToolError(body []byte) bool {
 				continue
 			}
 			if isErr, ok := obj["isError"].(bool); ok && isErr {
-				return true
-			}
-			if text, ok := obj["text"].(string); ok && strings.Contains(strings.ToLower(text), "not found") {
 				return true
 			}
 		}

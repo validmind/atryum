@@ -71,12 +71,13 @@ while IFS= read -r line; do
   if [[ -z "$line" ]]; then
     continue
   fi
+  [[ "$line" =~ \"id\":([0-9]+) ]] && id="${BASH_REMATCH[1]}" || id=null
   if [[ "$line" == *'"method":"initialize"'* ]]; then
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"fake-shortcut","version":"0.1.0"},"capabilities":{}}}'
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"serverInfo":{"name":"fake-shortcut","version":"0.1.0"},"capabilities":{}}}\n' "$id"
   elif [[ "$line" == *'"method":"notifications/initialized"'* ]]; then
     continue
   elif [[ "$line" == *'"method":"tools/call"'* ]]; then
-    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}'
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
     exit 0
   fi
 done
@@ -99,6 +100,7 @@ func TestBusinessToolErrorMarksInvocationFailed(t *testing.T) {
 			"jsonrpc": "2.0",
 			"id":      1,
 			"result": map[string]any{
+				"isError": true,
 				"content": []map[string]any{{"type": "text", "text": "Tool stories-does-not-exist not found"}},
 			},
 		})
