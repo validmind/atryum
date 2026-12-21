@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[server] trusted_login_hosts` (or `ATRYUM_TRUSTED_LOGIN_HOSTS`,
+  comma-separated) lists login (authorization server) hosts that OAuth
+  discovery, client registration and token requests may reach besides an MCP
+  server's own host. Use it when an internal MCP server signs people in on
+  another internal host (`mcp.internal` with `sso.internal`), which the
+  refusal of internal addresses below otherwise blocks with no workaround.
+  Each entry is `<mcp server host>=<login host>`, such as
+  `mcp.internal=sso.internal`: the login host is trusted only for requests
+  made for that MCP server, never for the others. Each side is a host name or
+  IP address, matched by name (case, trailing dot and IDN spelling don't
+  matter) on any port, whatever it resolves to. An entry without an MCP
+  server, a scheme, port, path or wildcard, or a cloud metadata address fails
+  startup; a name that resolves to the metadata address is still refused.
+  Under `WithPublicUpstreamsOnly` the list doesn't apply: every host must be
+  public.
+- Host names with non-ASCII letters now match in their ASCII (punycode) form,
+  for the registered upstream host as for a listed login host: an upstream
+  registered as `mcp.bücher.example` was refused on its own host, since
+  Go's HTTP client dials `mcp.xn--bcher-kva.example`.
+
 - Stored upstream credentials can be encrypted at rest. Set
   `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`) to a 32-byte base64 or
   hex key and auth tokens, env and header values, OAuth client secrets, and
@@ -37,6 +57,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applies only to users Atryum's own sign-in created: an embedding program
   that writes `users` rows itself (such as Agent Authority) keeps its keys
   working, and `agent_members` is not read for them.
+- A stdio MCP server no longer gets Atryum's whole environment (pentest
+  finding GEM-ATR-06). Before, every stdio server process inherited Atryum's
+  environment, including the operator token, backend and Anthropic keys and
+  the database URL. Now it gets only a short list of host variables with no
+  credentials among them (`PATH`, `HOME`, `USER`, `TMPDIR`, the locale, CA
+  certificate and XDG directory variables, and their Windows equivalents),
+  plus the server's own `env`. To pass other host variables to one server, name
+  them in `ATRYUM_PASSTHROUGH_ENV` (any case) in that server's `env`; Atryum's own
+  settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
+  refused: saving such a server returns 400 naming them, and such an
+  `[[upstreams]]` entry stops startup. Passthrough names that look like
+  credentials (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*`, `AWS_*`, ...) are
+  allowed but logged as a warning, by name only.
+  **Upgrading:** a stdio server that read a value, such as an API key, from a
+  variable set for Atryum now fails to start or authenticate. Set the value in
+  the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
+  test the server. List names in full, separated by commas or spaces: a list
+  holding a wildcard, or a name with anything but letters, digits and
+  underscores (or starting with a digit), is refused.
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each
@@ -118,7 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upstream follow redirects only within its own host, and never from
   `https` to `http`. **Connect** names the
   refused host in its error. An authorization server on another internal
-  host than the upstream's is now refused, including a token URL set by hand.
+  host than the upstream's is now refused, including a token URL set by hand,
+  unless it is listed in `[server] trusted_login_hosts` (see Added).
 - Errors from OAuth client registration and token exchange or refresh no
   longer carry the remote server's reply. A registration or token endpoint on
   an internal address of the registered host could otherwise be read back
@@ -174,6 +214,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the write, could let a member add such an alias while an admin's connect
   was in progress. The startup warning for an identity that is one agent's
   alias and another's binding now says the calls go to the bound agent.
+- Creating an agent is admin-only (pentest finding GEM-ATR-01). Creating
+  one sets the charter its calls are judged against, the runtime agent IDs it
+  answers to and whether it is enabled, and makes the creator its owner, who
+  can issue its API keys; any signed-in member could do all of that. Now
+  `POST /api/v1/agents` checks the new `authz.ActionAgentCreate` before it
+  reads the request, and `authz.Default` grants it to admins only, so a
+  member gets 403 and nothing is written. Admins, no-auth deployments and the
+  operator token are unchanged. Agents members created before keep their
+  owners, and those owners can still issue and revoke keys for them; review
+  them on the **Agents** page. The console hides **New Agent** and **Sync from ValidMind** (also admin-only) from members,
+  and `atryum setup claude` and `atryum agent create` tell a member to have an
+  admin create the agent and add them, then pick it with `--agent`. Embedding
+  programs with their own authorizer (`atryum.WithAuthorizer`) decide
+  `ActionAgentCreate` themselves: one that delegates to `authz.Default` gets
+  admin-only creation, and one that allows actions it doesn't know about
+  lets members keep creating agents.
 
 ### Fixed
 

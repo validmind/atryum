@@ -31,6 +31,16 @@ log_level = "info"
 # PgBouncer in transaction mode (it never delivers notifications); held calls
 # then re-read their row every 250 ms.
 # database_listen = false
+# Login (OAuth authorization server) hosts that OAuth discovery, client
+# registration and token requests may reach besides an MCP server's own host,
+# for an internal MCP server whose login server is on another internal host.
+# Each entry is "<mcp server host>=<login host>": the login host is trusted
+# only for that MCP server, by name, on any port, whatever it resolves to.
+# Host names or IP addresses alone: no scheme, port, path or wildcard, and
+# never a cloud metadata address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated)
+# overrides it.
+# trusted_login_hosts = ["mcp.internal.example.com=sso.internal.example.com"]
+
 # Request body limits, in bytes. A larger body is refused with 413 before it
 # is read into memory. max_request_body_bytes is the ceiling for every route
 # and the limit of the agent routes (/mcp/{server}, /api/v1/invocations,
@@ -186,9 +196,15 @@ args = ["-y", "@shortcut/mcp@latest"]
 timeout_seconds = 60
 enabled = true
 
+# A stdio server gets only these env values, plus PATH, HOME, TMPDIR, the
+# locale and CA-certificate variables from the host, never Atryum's own
+# environment. To pass other host variables by name, list them in
+# ATRYUM_PASSTHROUGH_ENV (Atryum's own ATRYUM_*, VM_*, ANTHROPIC_API_KEY and
+# DATABASE_URL are refused: listing one stops startup).
 [upstreams.env]
 SHORTCUT_API_TOKEN = "replace-me"
 SHORTCUT_READONLY = "true"
+# ATRYUM_PASSTHROUGH_ENV = "HTTPS_PROXY,NO_PROXY"
 
 # Optional HTTP bootstrap example:
 # [[upstreams]]

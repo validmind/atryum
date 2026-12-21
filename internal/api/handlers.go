@@ -3812,12 +3812,20 @@ func (h *Handler) operatorAgents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, AgentListResponse{Items: items})
 
 	case http.MethodPost:
-		// Any authenticated user may create an agent; the creator becomes its
-		// first member (owner). Admins create unowned agents unless they are
-		// also a real user, in which case they are added like anyone else.
+		// Creating an agent sets the charter its calls are judged against,
+		// the runtime agent IDs it answers to and whether it is enabled, and
+		// its creator becomes its owner, who can issue its keys. So it takes
+		// ActionAgentCreate, which authz.Default grants to admins only; an
+		// embedding authorizer may grant it to others. It is checked before
+		// the body is read, so a refused request changes nothing. Admins
+		// create unowned agents unless they are also a real user, in which
+		// case they are added like anyone else.
 		principal, ok := authz.PrincipalFromContext(r.Context())
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthenticated")
+			return
+		}
+		if !h.can(w, r, authz.ActionAgentCreate, authz.Resource{}) {
 			return
 		}
 		var req OperatorAgentCreateInput
@@ -5422,6 +5430,9 @@ func validateUpstream(upstream mcp.Upstream) error {
 	case mcp.UpstreamModeStdio:
 		if upstream.Command == "" {
 			return fmt.Errorf("command is required for stdio mode")
+		}
+		if err := mcp.CheckStdioPassthrough(upstream.Name, upstream.Env); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("unsupported mode %q", upstream.Mode)
