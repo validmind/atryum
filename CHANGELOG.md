@@ -24,6 +24,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The container images run as a non-root user. The release image
+  (`Dockerfile.prod`) runs as UID/GID 65532 (`atryum`), the development image
+  (`Dockerfile`) as UID/GID 1000 (`node`). `/app` is owned by that user, so the
+  default SQLite database (`./atryum.db`) and the operator token beside it are
+  written as before.
+  **Upgrading:** if you mount a volume or host directory at `/app` (or wherever
+  `database_path` points) that an earlier, root-run image wrote to, make it
+  writable by the new user once before starting the new image, for example
+  `chown -R 65532:65532 <volume path>`, or Atryum fails to start (permission
+  denied on its database or operator token file). A bind-mounted
+  `atryum.toml` must be readable by UID 65532 (mode 0644, or owned by 65532).
+  On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the image. The
+  Kubernetes example (`examples/kubernetes`) now mounts its config Secret
+  with mode 0444 instead of 0400, so the image's user can read it.
+- Dependencies with known vulnerabilities that Atryum's code calls are
+  upgraded: `golang.org/x/net` v0.64.0, `golang.org/x/text` v0.44.0,
+  `go.opentelemetry.io/otel` (and `sdk`, `trace`, the OTLP trace exporters)
+  v1.47.0, `google.golang.org/grpc` v1.83.2. Binaries and images are built
+  with Go 1.27.5 (`go.mod` requires Go 1.27 and pins `toolchain go1.27.5`),
+  which carries the standard-library fixes. `govulncheck ./...` now reports no
+  called vulnerabilities and runs in CI on every Go change and weekly.
+  **Upgrading:** a program that imports Atryum as a Go module needs `go 1.27.0`
+  or later in its own `go.mod` once it moves to this version.
 - Rules on a tool or server name now hold against other spellings of that
   name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
   `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
@@ -75,6 +98,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the endpoint can't be reached or answers with something that isn't HTTP,
   the error says only that it couldn't reach the registration or token
   endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+- Request bodies have a size limit. Before, Atryum read and decoded a request
+  body of any size, so one oversized MCP or API request could exhaust the
+  gateway's memory and take it down for every agent and reviewer. A body over
+  the limit is now refused with 413 before it is read into memory (on
+  `/mcp/{server}`, as a JSON-RPC error). The ceiling, which is also the limit
+  of the agent routes that carry tool arguments and results (`/mcp/{server}`,
+  `/api/v1/invocations`, `/api/v1/external/invocations`), defaults to 10 MiB
+  and is set with `[server] max_request_body_bytes` or
+  `ATRYUM_MAX_REQUEST_BODY_BYTES`. The operator, review and agent-management
+  API defaults to 1 MiB, set with `[server] max_api_request_body_bytes` or
+  `ATRYUM_MAX_API_REQUEST_BODY_BYTES`.
+  Approving or denying an invocation, approving, denying or revising a plan,
+  and creating a session still accept an empty body, but a body they can't
+  read now stops the request (413 over the limit, 400 if it isn't JSON)
+  instead of carrying on without it, for example approving without the
+  requested `create_rule`.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
@@ -85,6 +124,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
+- A Claude Managed Agents tool-use event replayed with its kind changed
+  (`agent.tool_use` vs `agent.custom_tool_use`) is now a conflict, like a
+  replay with a changed tool or input, and is ignored. Before, Atryum took it
+  as the same call and answered Claude with the other kind's confirmation
+  (`user.custom_tool_result` instead of `user.tool_confirmation`, or the
+  reverse). The decision itself was never affected. The reply always uses the
+  kind first recorded for the event; a call whose kind record is missing
+  (its kind write failed after the call was submitted) has nothing to compare
+  and is handled as before.
 - Deleting an agent that has Claude Managed Agents connected is admin-only
   too, since it disconnects them. Where an embedding program's authorizer
   lets members delete agents, a member's `DELETE /api/v1/agents/{id}` on such
