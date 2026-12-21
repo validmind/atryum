@@ -32,10 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   initialize, tools/list, tools/call, forwarded MCP methods, redirects, the
   server test, and OAuth discovery, client registration and token exchange
   and refresh reach only public addresses: the upstream's own host is not
-  trusted, and the cloud metadata address is always refused. Each address is
+  trusted, and cloud metadata addresses (including Azure's `168.63.129.16`)
+  are always refused. Each address is
   checked when the connection is dialed, so DNS rebinding can't get around
   it, and these connections ignore HTTP proxy settings. A refused call fails
-  before connecting, with an error naming the host, address and reason.
+  before connecting, with an error naming the host and the reason, not the
+  address it resolved to.
   Stdio upstreams aren't covered. Without the option, nothing changes.
 
 - Rules on a tool or server name now hold against other spellings of that
@@ -71,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public address. Loopback, private, link-local, unique-local, shared
   (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
   refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
-  and the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  and the cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, Azure's
+  `168.63.129.16`) are refused
   always, even as the upstream's own host. The address is checked when the
   connection is made, so DNS rebinding can't get around it. Discovery,
   client registration and token exchange and refresh don't follow redirects,

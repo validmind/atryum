@@ -39,7 +39,10 @@ type RefusedError struct {
 
 func (e *RefusedError) Error() string {
 	if e.rule == PublicOnly {
-		return fmt.Sprintf("refused to contact %s (%s, %s): only public addresses are reached", e.Host, e.IP, e.Reason)
+		// No address, not even one embedded in the reason: a hosted user
+		// learns the host was refused and why, nothing about the network.
+		reason, _, _ := strings.Cut(e.Reason, " (embedded in ")
+		return fmt.Sprintf("refused to contact %s (%s): only public addresses are reached", e.Host, reason)
 	}
 	return fmt.Sprintf("refused to contact %s (%s, %s): only the server's own host and public addresses are reached", e.Host, e.IP, e.Reason)
 }
@@ -232,7 +235,10 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 var (
-	metadataIPs = []net.IP{net.ParseIP("169.254.169.254"), net.ParseIP("fd00:ec2::254")}
+	// Cloud metadata, and Azure's WireServer (168.63.129.16), which hands out
+	// VM configuration and is reachable from any Azure VM. Refused even for
+	// a trusted host.
+	metadataIPs = []net.IP{net.ParseIP("169.254.169.254"), net.ParseIP("fd00:ec2::254"), net.ParseIP("168.63.129.16")}
 	cgnat       = mustCIDR("100.64.0.0/10")
 	thisNetwork = mustCIDR("0.0.0.0/8")
 	reserved    = []*net.IPNet{

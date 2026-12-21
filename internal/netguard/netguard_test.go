@@ -45,6 +45,10 @@ func TestRefusal(t *testing.T) {
 		{"169.254.169.254", true, true},
 		{"::ffff:169.254.169.254", true, true},
 		{"fd00:ec2::254", true, true},
+		// Azure's WireServer is refused like metadata, even when trusted.
+		{"168.63.129.16", false, true},
+		{"168.63.129.16", true, true},
+		{"::ffff:168.63.129.16", true, true},
 		// Public addresses.
 		{"93.184.216.34", false, false},
 		{"100.128.0.1", false, false},
@@ -304,5 +308,23 @@ func TestEmptyHostIsRefused(t *testing.T) {
 	}
 	if dials.Load() != 0 {
 		t.Fatalf("dialed %d time(s), want 0", dials.Load())
+	}
+}
+
+// Under PublicOnly the refusal names the host and the reason but not the
+// address it resolved to, so a hosted user learns nothing about the network.
+func TestPublicOnlyRefusalHidesTheAddress(t *testing.T) {
+	for _, e := range []*RefusedError{
+		{Host: "internal.example", IP: "10.1.2.3", Reason: "private address", rule: PublicOnly},
+		{Host: "internal.example", IP: "64:ff9b::a01:203", Reason: "private address (embedded in 64:ff9b::a01:203)", rule: PublicOnly},
+	} {
+		msg := e.Error()
+		if strings.Contains(msg, "10.1.2.3") || strings.Contains(msg, "64:ff9b") || !strings.Contains(msg, "internal.example") || !strings.Contains(msg, "private address") {
+			t.Fatalf("public-only refusal = %q, want host and reason without the address", msg)
+		}
+	}
+	registered := &RefusedError{Host: "internal.example", IP: "10.1.2.3", Reason: "private address", rule: RegisteredHost}
+	if !strings.Contains(registered.Error(), "10.1.2.3") {
+		t.Fatalf("default refusal = %q, want the address kept", registered.Error())
 	}
 }
