@@ -267,6 +267,8 @@ type stubManagedAgentsAdmin struct {
 	deleted  string
 	cleared  bool
 	claims   []managedagents.AgentClaimRequest
+	releases []managedagents.AgentClaimRequest
+	onClaim  func(managedagents.AgentClaimRequest) // runs inside ClaimAgent, before it returns
 }
 
 func (s *stubManagedAgentsAdmin) RegisterSession(_ context.Context, req managedagents.RegisterSessionRequest) (managedagents.SessionRegistration, error) {
@@ -310,13 +312,17 @@ func (s *stubManagedAgentsAdmin) ListAgents(context.Context, managedagents.ListA
 
 func (s *stubManagedAgentsAdmin) ClaimAgent(_ context.Context, req managedagents.AgentClaimRequest) (managedagents.AgentInfo, error) {
 	s.claims = append(s.claims, req)
+	if s.onClaim != nil {
+		s.onClaim(req)
+	}
 	if s.err != nil {
 		return managedagents.AgentInfo{}, s.err
 	}
 	return managedagents.AgentInfo{ID: req.ClaudeAgentID, Version: 1}, nil
 }
 
-func (s *stubManagedAgentsAdmin) ReleaseAgent(context.Context, managedagents.AgentClaimRequest) error {
+func (s *stubManagedAgentsAdmin) ReleaseAgent(_ context.Context, req managedagents.AgentClaimRequest) error {
+	s.releases = append(s.releases, req)
 	return nil
 }
 

@@ -9,9 +9,10 @@
 // rules are all judge rules that deferred also goes to a person: it matched,
 // so it never defers to the other level.
 //
-// Conditions compare text literally, so Evaluate also decides two cleaned-up
-// copies of every call and keeps the strictest answer: a deny rule on
-// "/etc/" then also holds against "//etc/passwd" and "/ETC/passwd". See
+// Conditions and tool and server names compare text literally, so Evaluate
+// also decides two cleaned-up copies of every call and keeps the strictest
+// answer: a deny rule on "/etc/" then also holds against "//etc/passwd" and
+// "/ETC/passwd", and one on the tool "delete_file" against "DELETE_FILE". See
 // normalize.go and Evaluate.
 //
 // # Rules on paths
@@ -91,8 +92,17 @@ type Cond struct {
 
 // Rule matches calls by tool and server, then conditions. Tool and Server are
 // "|"-separated globs in which "*" matches anything; an empty Server matches
-// every server. Never marks a rule written from a charter's "never" clause;
-// the engine treats it like any other rule.
+// every server. Like conditions on args, they are written for the name as the
+// agent sent it, and Evaluate also tries them with both sides put through
+// Name (case, Unicode compatibility forms, invisible characters), so a deny
+// rule on "delete_file" also holds against "DELETE_FILE". Allow rules match
+// only the name as sent; deny, human and judge rules (a judge rule only a
+// cleaned name reaches sends the call to a person) also match other
+// spellings. A notify rule also matches another spelling unless a stricter
+// rule after it would decide the call: "DELETE_FILE" still notifies under a
+// notify rule on "delete_file" followed by an allow, and is still denied by a
+// deny rule after it. Never marks a rule written from a charter's "never"
+// clause; the engine treats it like any other rule.
 type Rule struct {
 	ID     string `json:"id"`
 	Tool   string `json:"tool"`
@@ -154,9 +164,9 @@ var strictness = map[Action]int{ActionAllow: 1, ActionNotify: 2, ActionHuman: 3,
 // one that always errors.
 //
 // It decides the call three times (see normalize.go): as sent, with the
-// arguments and the rules' values cleaned up (case, spaces, %XX escapes,
-// invisible characters), and with paths cleaned too (detours, Windows
-// spellings). A later answer replaces the one so far only when it is
+// arguments, tool and server names and the rules' values and globs cleaned up
+// (case, spaces, %XX escapes, invisible characters), and with argument paths
+// cleaned too (detours, Windows spellings). A later answer replaces the one so far only when it is
 // stricter and comes from a different rule.
 //
 // The judge is asked at most once per rule. The cleaned passes reuse the real
@@ -200,7 +210,7 @@ func Evaluate(ctx context.Context, firm, agent []Rule, c Call, judge Judge) Resu
 	for _, paths := range []bool{false, true} {
 		res := evaluate(ctx, firm, agent, c, replay, newCleaner(paths))
 		if res.Rule != nil && res.Rule != best.Rule && strictness[res.Action] > strictness[best.Action] {
-			res.Basis += " (matched after cleaning up the arguments' case, spaces, escapes and path detours)"
+			res.Basis += " (matched after cleaning up the tool name's or arguments' case, spaces, escapes and path detours)"
 			if !wasAsked(res.Rule) {
 				// The judge never saw this rule: replay stood in for it, so
 				// there is no account to pass off as the judge's.
@@ -237,9 +247,29 @@ func evaluate(ctx context.Context, firm, agent []Rule, c Call, judge Judge, clea
 // or human on the last judge rule that matched if every one deferred.
 func firstMatch(ctx context.Context, rules []Rule, c Call, judge Judge, clean *cleaner) (Result, bool) {
 	var deferred *Rule
+	allDeferred := func() (Result, bool) {
+		if deferred == nil {
+			return Result{}, false
+		}
+		return Result{Action: ActionHuman, Rule: deferred, Basis: strings.TrimSpace(deferred.ID+" "+deferred.Note) + " → judge gave no verdict and no later rule matched, a person decides"}, true
+	}
 	for i := range rules {
 		r := &rules[i]
 		if !matches(r, c, clean) {
+			if r.Action == ActionNotify && clean != nil && matchesNames(r, c, clean, clean) {
+				// A notify rule only a cleaned name reaches: the stricter of
+				// it and what the rest of the level decides, so it notifies
+				// without shadowing a later deny, human or judge rule. In a
+				// cleaned pass the judge only replays, so this asks no one.
+				if rest, ok := firstMatch(ctx, rules[i+1:], c, judge, clean); ok && strictness[rest.Action] > strictness[ActionNotify] {
+					return rest, true
+				} else if !ok {
+					if res, ok := allDeferred(); ok {
+						return res, true
+					}
+				}
+				return Result{Action: ActionNotify, Rule: r, Basis: strings.TrimSpace(r.ID + " " + r.Note)}, true
+			}
 			continue
 		}
 		basis := strings.TrimSpace(r.ID + " " + r.Note)
@@ -274,14 +304,25 @@ func firstMatch(ctx context.Context, rules []Rule, c Call, judge Judge, clean *c
 		}
 		return Result{Action: ActionHuman, Rule: r, Basis: basis + " → judge gave no verdict, a person decides"}, true
 	}
-	if deferred != nil {
-		return Result{Action: ActionHuman, Rule: deferred, Basis: strings.TrimSpace(deferred.ID+" "+deferred.Note) + " → judge gave no verdict and no later rule matched, a person decides"}, true
-	}
-	return Result{}, false
+	return allDeferred()
 }
 
 func matches(r *Rule, c Call, clean *cleaner) bool {
-	if !glob(r.Tool, c.Tool) || (r.Server != "" && !glob(r.Server, c.Server)) {
+	// In a cleaned pass an allow or notify rule matches only the names as
+	// sent: one written for "DELETE_FILE" must not shadow a deny rule on
+	// "delete_file" for the call "Delete_File". (firstMatch lets a notify
+	// rule reach a cleaned name where nothing stricter follows it.)
+	byName := clean
+	if r.Action == ActionAllow || r.Action == ActionNotify {
+		byName = nil
+	}
+	return matchesNames(r, c, clean, byName)
+}
+
+// matchesNames is matches with the cleaner for tool and server names given
+// apart from the one for conditions (nil: the names as sent).
+func matchesNames(r *Rule, c Call, clean, byName *cleaner) bool {
+	if !nameMatches(r.Tool, c.Tool, byName) || (r.Server != "" && !nameMatches(r.Server, c.Server, byName)) {
 		return false
 	}
 	for _, cond := range r.When {
@@ -290,6 +331,19 @@ func matches(r *Rule, c Call, clean *cleaner) bool {
 		}
 	}
 	return true
+}
+
+// nameMatches reports whether a call's tool or server name matches a rule's
+// "|"-separated globs. With a cleaner, it also matches when both the globs and
+// the name put through Name do, so a rule on "delete_file" also matches
+// "DELETE_FILE" and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" in Evaluate's cleaned
+// passes. The first pass compares them as written, so, as for arguments,
+// cleaning can only make a decision stricter.
+func nameMatches(pattern, name string, clean *cleaner) bool {
+	if glob(pattern, name) {
+		return true
+	}
+	return clean != nil && glob(clean.name(pattern), clean.name(name))
 }
 
 // globs caches compiled patterns by their text, up to maxGlobs of them.

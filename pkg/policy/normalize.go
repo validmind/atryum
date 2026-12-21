@@ -15,12 +15,17 @@ package policy
 // canonicalText, which also cleans paths. It keeps the strictest answer (see
 // Evaluate). Cleaning can only make a decision stricter, never more
 // permissive.
+//
+// The cleaned passes put a call's tool and server names, and the globs rules
+// match them with, through plainText too (see Name): a deny rule on
+// "delete_file" then also holds against "DELETE_FILE" or a full-width spelling.
 
 import (
 	"path"
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -43,8 +48,12 @@ func canonicalText(s string) string {
 //  2. %XX escapes are decoded (up to three times, for "%252F"), and step 1 is
 //     repeated on what they decode to. A "%" that isn't an escape is kept,
 //     so "100%" and "%2Fetc%" are decoded as far as they go.
-//  3. Invisible and control characters are dropped (zero-width spaces, NUL).
-//  4. Lower case.
+//  3. Invisible and control characters are dropped (zero-width spaces, NUL,
+//     variation selectors, fillers; see dropInvisible).
+//  4. Case folding: lower case, then Unicode full case folding, so "ß" and
+//     "ẞ" are "ss" and "ς" is "σ". Lower case comes first so that "İ" is "i"
+//     rather than "i" with a combining dot. A dotless "ı" stays "ı": Unicode
+//     folds it to "i" only for Turkish, where "I" would fold to "ı" instead.
 //  5. Runs of white space become one space, with none at either end.
 //  6. A "file:" URL becomes its path: "file:///etc/x", "file://localhost/etc/x"
 //     and "file:/etc/x" are "/etc/x", and "file:///C:/x" is "c:/x".
@@ -58,13 +67,26 @@ func plainText(s string) string {
 		s = norm.NFKC.String(decoded) // "%EF%BC%8F" is a full-width "/"
 	}
 	s = strings.Map(dropInvisible, s)
-	s = strings.ToLower(s)
+	s = cases.Fold().String(strings.ToLower(s)) // a Caser holds state: one per call
 	s = strings.Join(strings.Fields(s), " ")
 	if rest, ok := strings.CutPrefix(s, "file:"); ok && strings.HasPrefix(rest, "/") {
 		s = strings.TrimPrefix(rest, "//localhost")
 	}
 	return s
 }
+
+// Name is the spelling of a tool or server name that rule matching compares
+// in Evaluate's cleaned passes: the same cleaning conditions on args get
+// (plainText: Unicode compatibility form, %XX escapes decoded, invisible
+// characters dropped, lower case, single spaces), without path cleaning, which
+// is for arguments. "DELETE_FILE" and the full-width "ｄｅｌｅｔｅ＿ｆｉｌｅ" are
+// both "delete_file".
+//
+// An embedder that matches tool names against rules of its own uses Name on
+// both the rule and the call, so its match agrees with Evaluate's. It is for
+// comparing only: the name sent upstream and the one recorded stay as the
+// agent sent them.
+func Name(s string) string { return plainText(s) }
 
 // unescape decodes every valid %XX escape in s and keeps the rest as it is,
 // the way lenient decoders do (url.PathUnescape gives up on the first bad one).
@@ -96,12 +118,17 @@ func unhex(c byte) int {
 }
 
 // dropInvisible is a strings.Map function: it returns -1 (drop) for
-// characters a person can't see, and the character itself otherwise.
+// characters a person can't see, and the character itself otherwise: control
+// and format characters, and the rest of Unicode's Default_Ignorable_Code_Point
+// (DerivedCoreProperties.txt) that Go's tables carry, which are variation
+// selectors ("❤️" ends in U+FE0F) and Other_Default_Ignorable_Code_Point
+// (the combining grapheme joiner U+034F, the Hangul filler U+3164).
 func dropInvisible(r rune) rune {
 	if unicode.IsSpace(r) {
 		return r // tabs and new lines are spaces, not invisible: step 5 turns them into one space
 	}
-	if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+	if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) ||
+		unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
 		return -1
 	}
 	return r
@@ -184,9 +211,23 @@ func windowsName(name string) string {
 type cleaner struct {
 	paths bool
 	done  map[string]string
+	names map[string]string
 }
 
-func newCleaner(paths bool) *cleaner { return &cleaner{paths: paths, done: map[string]string{}} }
+func newCleaner(paths bool) *cleaner {
+	return &cleaner{paths: paths, done: map[string]string{}, names: map[string]string{}}
+}
+
+// name is Name(s), remembered with the cleaned argument text: a name or glob
+// never holds a path, so it gets plainText in both passes.
+func (cl *cleaner) name(s string) string {
+	if t, ok := cl.names[s]; ok {
+		return t
+	}
+	t := Name(s)
+	cl.names[s] = t
+	return t
+}
 
 func (cl *cleaner) text(s string) string {
 	if t, ok := cl.done[s]; ok {

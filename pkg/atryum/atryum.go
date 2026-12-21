@@ -867,9 +867,9 @@ func parseAgentIDs(raw string) []string {
 }
 
 // warnIdentityConflicts logs every identity one agent has as an alias while
-// another has it bound as a Claude Managed Agent. The alias wins, so the alias
-// holder gets that agent's calls. The API refuses new ones; this finds those
-// made before it did.
+// another has it bound as a Claude Managed Agent. The binding wins, so the
+// alias does nothing; the API refuses new ones, and this finds those made
+// before it did.
 func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindings *store.ManagedAgentBindingRepo) {
 	conflicts, err := store.IdentityConflicts(ctx, agents, bindings)
 	if err != nil {
@@ -881,7 +881,7 @@ func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindin
 		if bound == "" {
 			bound = c.BindingAgent.ID
 		}
-		slog.Warn("agent ID claimed by two agents; its calls go to the alias holder. Remove it from one of them.",
+		slog.Warn("agent ID claimed by two agents; its calls go to the agent it is bound to. Remove the alias.",
 			"agent_id", c.Identity,
 			"alias_of", c.AliasAgent.VMName, "alias_agent_cuid", c.AliasAgent.ID,
 			"bound_to", bound, "bound_agent_cuid", c.BindingAgent.ID)
@@ -891,26 +891,36 @@ func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindin
 func (a *agentsLookupAdapter) GetByAgentID(ctx context.Context, agentID string) (invocation.AgentRecord, error) {
 	// Key-authenticated agents carry the agents.id itself as their identity
 	// (the key row points at exactly one agent), so try the primary key
-	// before the legacy agent_ids alias list.
+	// first.
 	if rec, err := a.repo.Get(ctx, agentID); err == nil {
-		return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+		return toInvocationAgentRecord(rec), nil
+	}
+	// A Claude Managed Agent binding comes before the legacy agent_ids alias
+	// list: only an admin can bind a Claude agent, while an agent's members
+	// can set its aliases, so an alias on a bound Claude agent ID must not
+	// take over that agent's calls.
+	if a.managedBindings != nil {
+		binding, err := a.managedBindings.GetByClaudeAgentID(ctx, "", agentID)
+		switch {
+		case err == nil:
+			if rec, err := a.repo.Get(ctx, binding.AgentCUID); err == nil {
+				return toInvocationAgentRecord(rec), nil
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return invocation.AgentRecord{}, err
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return invocation.AgentRecord{}, err
+		}
 	}
 	rec, err := a.repo.GetByAgentID(ctx, agentID)
-	if err == nil {
-		return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
-	}
-	if a.managedBindings == nil {
-		return invocation.AgentRecord{}, err
-	}
-	binding, bindErr := a.managedBindings.GetByClaudeAgentID(ctx, "", agentID)
-	if bindErr != nil {
-		return invocation.AgentRecord{}, err
-	}
-	rec, err = a.repo.Get(ctx, binding.AgentCUID)
 	if err != nil {
 		return invocation.AgentRecord{}, err
 	}
-	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+	return toInvocationAgentRecord(rec), nil
+}
+
+func toInvocationAgentRecord(rec store.AgentRecord) invocation.AgentRecord {
+	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}
 }
 
 func (a *agentsLookupAdapter) GetByVMCUID(ctx context.Context, vmCUID string) (invocation.AgentRecord, error) {
