@@ -45,6 +45,10 @@ func TestRefusal(t *testing.T) {
 		{"169.254.169.254", true, true},
 		{"::ffff:169.254.169.254", true, true},
 		{"fd00:ec2::254", true, true},
+		// Azure's WireServer is refused like metadata, even when trusted.
+		{"168.63.129.16", false, true},
+		{"168.63.129.16", true, true},
+		{"::ffff:168.63.129.16", true, true},
 		// Public addresses.
 		{"93.184.216.34", false, false},
 		{"100.128.0.1", false, false},
@@ -204,7 +208,7 @@ func TestDialErrorIsNotHiddenByALaterRefusal(t *testing.T) {
 	ln.Close() // nothing listens: the dial fails with connection refused
 	withFakeNet(t, map[string]string{}, map[string]string{"93.184.216.34:" + port: "127.0.0.1:" + port})
 	prev := lookupIPAddr
-	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) { // withFakeNet restores it
 		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("10.0.0.1")}}, nil
 	}
 	defer func() { lookupIPAddr = prev }()
@@ -373,5 +377,112 @@ func TestTransportErrorKeepsRefusalsAndHidesTheRest(t *testing.T) {
 	got := TransportError(broken, "the token endpoint")
 	if got.Error() != "could not reach the token endpoint" {
 		t.Fatalf("want a fixed message, got %v", got)
+	}
+}
+
+// PublicOnly trusts no host: the registered one is refused on loopback, and
+// the refusal says only public addresses are reached.
+func TestPublicOnlyClientIgnoresTheRegisteredHost(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	_, err := PublicOnly.Client(HostOf(server.URL), 5*time.Second).Get(server.URL)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "loopback address" || !strings.Contains(err.Error(), "only public addresses are reached") {
+		t.Fatalf("want a public-only loopback refusal, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("server got %d request(s), want 0", hits.Load())
+	}
+}
+
+func TestUpstreamTransport(t *testing.T) {
+	if RegisteredHost.UpstreamTransport() != nil {
+		t.Fatal("RegisteredHost must keep the default transport")
+	}
+	tr, ok := PublicOnly.UpstreamTransport().(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatalf("PublicOnly transport = %#v, want a guarded dialer and no proxy", tr)
+	}
+	// A name that resolves to a public address and then to a private one
+	// (DNS rebinding) is refused on the second connection.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	answers := []string{"93.184.216.34", "10.0.0.5"}
+	var n atomic.Int64
+	withFakeNet(t, nil, map[string]string{"93.184.216.34:" + port: local, "10.0.0.5:" + port: local})
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) { // withFakeNet restores it
+		return []net.IPAddr{{IP: net.ParseIP(answers[min(int(n.Add(1))-1, 1)])}}, nil
+	}
+	tr.DisableKeepAlives = true
+	client := &http.Client{Transport: tr}
+	resp, err := client.Get("http://rebind.example.com:" + port)
+	if err != nil {
+		t.Fatalf("first connection, public answer: %v", err)
+	}
+	resp.Body.Close()
+	_, err = client.Get("http://rebind.example.com:" + port)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "private address" {
+		t.Fatalf("second connection, private answer: want a refusal, got %v", err)
+	}
+}
+
+// A URL with a port and no host (http://:8080/) dials ":8080", which the
+// system would connect to on the local machine. It is refused by rule, not
+// left to the resolver: here a resolver that answers for "" with a public
+// address still doesn't get it dialed.
+func TestEmptyHostIsRefused(t *testing.T) {
+	dials := withFakeNet(t, map[string]string{"": "93.184.216.34"}, map[string]string{"93.184.216.34:8080": "127.0.0.1:1"})
+	for _, c := range []*http.Client{PublicOnly.Client("", 5*time.Second), {Transport: PublicOnly.UpstreamTransport()}, Client("", 5*time.Second)} {
+		_, err := c.Get("http://:8080/mcp")
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Reason != "no host" {
+			t.Fatalf("want a no-host refusal, got %v", err)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("dialed %d time(s), want 0", dials.Load())
+	}
+}
+
+// Under PublicOnly the refusal names the host and the reason but not the
+// address it resolved to, so a hosted user learns nothing about the network.
+func TestPublicOnlyRefusalHidesTheAddress(t *testing.T) {
+	for _, e := range []*RefusedError{
+		{Host: "internal.example", IP: "10.1.2.3", Reason: "private address", rule: PublicOnly},
+		{Host: "internal.example", IP: "64:ff9b::a01:203", Reason: "private address (embedded in 64:ff9b::a01:203)", rule: PublicOnly},
+	} {
+		msg := e.Error()
+		if strings.Contains(msg, "10.1.2.3") || strings.Contains(msg, "64:ff9b") || !strings.Contains(msg, "internal.example") || !strings.Contains(msg, "private address") {
+			t.Fatalf("public-only refusal = %q, want host and reason without the address", msg)
+		}
+	}
+	registered := &RefusedError{Host: "internal.example", IP: "10.1.2.3", Reason: "private address", rule: RegisteredHost}
+	if !strings.Contains(registered.Error(), "10.1.2.3") {
+		t.Fatalf("default refusal = %q, want the address kept", registered.Error())
+	}
+}
+
+// Under PublicOnly the trusted login hosts don't apply at all: a listed login
+// host on a private address is refused like any other, with no request sent.
+func TestPublicOnlyIgnoresTrustedLoginHosts(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	_, port, _ := net.SplitHostPort(local)
+	withFakeNet(t, map[string]string{"sso.internal.example-bank.com": "10.0.0.7"}, map[string]string{"10.0.0.7:" + port: local})
+	listHosts(t, "mcp-a.internal.example-bank.com=sso.internal.example-bank.com")
+
+	_, err := PublicOnly.Client("mcp-a.internal.example-bank.com", 5*time.Second).Get("http://sso.internal.example-bank.com:" + port + "/token")
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "private address" || !strings.Contains(err.Error(), "only public addresses are reached") {
+		t.Fatalf("want a public-only private-address refusal, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("listed login host got %d request(s) under PublicOnly, want 0", hits.Load())
 	}
 }

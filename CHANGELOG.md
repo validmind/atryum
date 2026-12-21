@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matter) on any port, whatever it resolves to. An entry without an MCP
   server, a scheme, port, path or wildcard, or a cloud metadata address fails
   startup; a name that resolves to the metadata address is still refused.
+  Under `WithPublicUpstreamsOnly` the list doesn't apply: every host must be
+  public.
 - Host names with non-ASCII letters now match in their ASCII (punycode) form,
   for the registered upstream host as for a listed login host: an upstream
   registered as `mcp.bücher.example` was refused on its own host, since
@@ -41,6 +43,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers.
 
 ### Security
+
+- `WithPublicUpstreamsOnly` lets an embedding program guard every connection
+  Atryum makes for an HTTP upstream. A program whose upstreams are registered
+  by people it doesn't trust with its network (a hosted service where each
+  customer's admin adds MCP servers by URL) could otherwise be made to call an
+  internal address and hand its reply to an agent (SSRF). With the option,
+  initialize, tools/list, tools/call, forwarded MCP methods, redirects, the
+  server test, and OAuth discovery, client registration and token exchange
+  and refresh reach only public addresses: the upstream's own host is not
+  trusted, and cloud metadata addresses (including Azure's `168.63.129.16`)
+  are always refused. Each address is
+  checked when the connection is dialed, so DNS rebinding can't get around
+  it, and these connections ignore HTTP proxy settings. A refused call fails
+  before connecting, with an error naming the host and the reason, not the
+  address it resolved to.
+  Stdio upstreams aren't covered. Without the option, nothing changes.
 
 - The container images run as a non-root user. The release image
   (`Dockerfile.prod`) runs as UID/GID 65532 (`atryum`), the development image
@@ -98,7 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public address. Loopback, private, link-local, unique-local, shared
   (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
   refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
-  and the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  and the cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, Azure's
+  `168.63.129.16`) are refused
   always, even as the upstream's own host. The address is checked when the
   connection is made, so DNS rebinding can't get around it. Discovery,
   client registration and token exchange and refresh don't follow redirects,
