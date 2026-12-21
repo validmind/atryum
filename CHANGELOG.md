@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with Go 1.27.5 (`go.mod` requires Go 1.27 and pins `toolchain go1.27.5`),
   which carries the standard-library fixes. `govulncheck ./...` now reports no
   called vulnerabilities and runs in CI on every Go change and weekly.
+  **Upgrading:** a program that imports Atryum as a Go module needs `go 1.27.0`
+  or later in its own `go.mod` once it moves to this version.
 - Rules on a tool or server name now hold against other spellings of that
   name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
   `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
