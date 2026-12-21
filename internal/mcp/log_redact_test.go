@@ -138,9 +138,9 @@ func TestRedactSecretsForLogEscapedJSON(t *testing.T) {
 	want := map[string]string{
 		`{"message":"upstream said: {\"token\":\"tok-rpc-val\",\"token_type\":\"Bearer\"}"}`: `{"message":"upstream said: {\"token\":\"[redacted]\",\"token_type\":\"Bearer\"}"}`,
 		`{"a":"{\"b\":\"{\\\"api_key\\\":\\\"v\\\\\\\"q\\\",\\\"id\\\":1}\"}"}`:              `{"a":"{\"b\":\"{\\\"api_key\\\":\\\"[redacted]\\\",\\\"id\\\":1}\"}"}`,
-		`{"api_key":"a\"b\\","id":"x"}`:                                                      `{"api_key":"[redacted]","id":"x"}`,
-		`{'secret': 'it\'s', 'id': 'x'}`:                                                     `{'secret': '[redacted]', 'id': 'x'}`,
-		"a\n-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\nb":                  "a\n[redacted]\nb",
+		`{"api_key":"a\"b\\","id":"x"}`:                                     `{"api_key":"[redacted]","id":"x"}`,
+		`{'secret': 'it\'s', 'id': 'x'}`:                                    `{'secret': '[redacted]', 'id': 'x'}`,
+		"a\n-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\nb": "a\n[redacted]\nb",
 	}
 	for in, w := range want {
 		if got := RedactSecretsForLog(in); got != w {
