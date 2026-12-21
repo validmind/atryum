@@ -654,14 +654,15 @@ func TestForceConnectLeavesTheOtherAgentsAliasWhenAWriteFails(t *testing.T) {
 
 func boundAgent(t *testing.T, bindings *store.ManagedAgentBindingRepo, agents *store.AgentsRepo, claudeID string) string {
 	t.Helper()
-	if rec, err := agents.GetByAgentID(context.Background(), claudeID); err == nil {
-		return rec.ID // an alias wins over a binding when Atryum resolves an agent
+	// A binding wins over an alias when Atryum resolves an agent.
+	if b, err := bindings.GetByClaudeAgentID(context.Background(), "", claudeID); err == nil {
+		return b.AgentCUID
 	}
-	b, err := bindings.GetByClaudeAgentID(context.Background(), "", claudeID)
+	rec, err := agents.GetByAgentID(context.Background(), claudeID)
 	if err != nil {
-		t.Fatalf("binding for %s: %v", claudeID, err)
+		t.Fatalf("no binding or alias for %s: %v", claudeID, err)
 	}
-	return b.AgentCUID
+	return rec.ID
 }
 
 func TestMemberCannotAliasAnotherAgentsClaudeManagedAgent(t *testing.T) {

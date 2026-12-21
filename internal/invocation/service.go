@@ -527,7 +527,16 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 			ruleMatched = true
 			decision = policy.Decision{Disposition: policy.DispositionHuman, Reason: "rule lookup failed: " + err.Error()}
 		} else {
-			for _, rule := range matchRules(approvalRules, upstream.Name, req.Tool, agentRec.ID) {
+			// Rules matched only by a respelled name must not stand in for a
+			// denying default policy (see matchRules).
+			fallbackDenies := func() bool {
+				if s.policy == nil {
+					return false
+				}
+				d, err := s.policy.Evaluate(ctx, policy.CallContext{AgentID: agentID, Server: upstream.Name, Tool: req.Tool, Input: req.Input})
+				return err == nil && d.Disposition == policy.DispositionNever
+			}
+			for _, rule := range matchRules(approvalRules, upstream.Name, req.Tool, agentRec.ID, fallbackDenies) {
 				r := rule
 				ruleMatched = true
 				if r.ID != "" {
@@ -1793,7 +1802,7 @@ func (s *Service) decideSubmit(ctx context.Context, inv Invocation, req External
 				"error", err, "source", source, "tool", req.Tool)
 			audit = append(audit, ruleEvaluatedEvent(inv, "", "", policy.Decision{Disposition: policy.DispositionHuman, Reason: "rule lookup failed: " + err.Error()}, nil))
 		} else {
-			for _, rule := range matchRules(approvalRules, source, req.Tool, agentRec.ID) {
+			for _, rule := range matchRules(approvalRules, source, req.Tool, agentRec.ID, nil) { // no match: a person decides
 				r := rule
 				if r.ID != "" {
 					id := r.ID

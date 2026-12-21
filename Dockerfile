@@ -18,7 +18,7 @@ RUN mkdir -p /third_party_notices/licenses/npm \
 COPY ui/ ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 ARG GO_LICENSES
 ARG ALLOWED_GO_LICENSES
 WORKDIR /src
@@ -52,10 +52,15 @@ RUN mkdir -p /third_party_notices/licenses/go \
   && go run ./scripts/embed_notices.go /third_party_notices ./cmd/atryum/licenses_gen.go
 RUN CGO_ENABLED=0 go build -tags release_notices -o /atryum ./cmd/atryum
 
-FROM node:22-alpine 
+FROM node:22-alpine
 COPY LICENSE NOTICE /usr/share/doc/atryum/
 COPY --from=builder /third_party_notices/ /usr/share/doc/atryum/third_party/
 COPY --from=ui-builder /third_party_notices/ /usr/share/doc/atryum/third_party/
 COPY --from=builder /atryum /usr/local/bin/atryum
+# Run as the image's unprivileged node user (UID 1000, HOME /home/node, so npx
+# stdio servers keep a writable npm cache). /app holds the default SQLite
+# database and must be writable by it.
+RUN mkdir -p /app && chown node:node /app
 WORKDIR /app
+USER 1000:1000
 ENTRYPOINT ["atryum", "run", "-config", "/app/atryum.toml"]

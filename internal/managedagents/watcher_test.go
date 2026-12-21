@@ -2,6 +2,7 @@ package managedagents
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,6 +225,9 @@ var errNotFound = &notFoundError{}
 type notFoundError struct{}
 
 func (e *notFoundError) Error() string { return "not found" }
+
+// Is makes it read as the store's not-found error, sql.ErrNoRows.
+func (e *notFoundError) Is(target error) bool { return target == sql.ErrNoRows }
 
 func itoa(n int) string {
 	if n == 0 {

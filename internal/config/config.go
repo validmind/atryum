@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -219,6 +220,17 @@ type ServerConfig struct {
 	// that MCP server, by name on any port, never on the cloud metadata
 	// address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
 	TrustedLoginHosts []string `toml:"trusted_login_hosts"`
+	// MaxRequestBodyBytes is the largest request body Atryum reads, on any
+	// route; a larger one is refused with 413. It is also the limit of the
+	// agent routes (/mcp/, /api/v1/invocations, /api/v1/external/invocations),
+	// whose bodies carry tool arguments and results. Zero or less means the
+	// default, 10 MiB. ATRYUM_MAX_REQUEST_BODY_BYTES overrides it.
+	MaxRequestBodyBytes int64 `toml:"max_request_body_bytes"`
+	// MaxAPIRequestBodyBytes is the smaller limit of the operator, review and
+	// agent-management API (rules, servers, agents, settings, plans,
+	// sessions). Zero or less means the default, 1 MiB; it never exceeds
+	// MaxRequestBodyBytes. ATRYUM_MAX_API_REQUEST_BODY_BYTES overrides it.
+	MaxAPIRequestBodyBytes int64 `toml:"max_api_request_body_bytes"`
 }
 
 type DatabasePoolConfig struct {
@@ -299,8 +311,9 @@ func (c *ServerConfig) applyTrustedLoginHosts() error {
 	return nil
 }
 
-// applyOperatorEnv lets ATRYUM_OPERATOR_TOKEN and ATRYUM_OPERATOR_API_OPEN
-// override the TOML values.
+// applyOperatorEnv lets ATRYUM_ENCRYPTION_KEY, ATRYUM_OPERATOR_TOKEN,
+// ATRYUM_OPERATOR_API_OPEN and the ATRYUM_MAX_*_BODY_BYTES limits override the
+// TOML values.
 func (c *ServerConfig) applyOperatorEnv() {
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_ENCRYPTION_KEY")); value != "" {
 		c.EncryptionKey = value
@@ -311,6 +324,20 @@ func (c *ServerConfig) applyOperatorEnv() {
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_OPERATOR_API_OPEN")); value != "" {
 		if parsed, err := strconv.ParseBool(value); err == nil {
 			c.OperatorAPIOpen = parsed
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_MAX_REQUEST_BODY_BYTES")); value != "" {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
+			c.MaxRequestBodyBytes = parsed
+		} else {
+			log.Printf("WARNING: ignoring ATRYUM_MAX_REQUEST_BODY_BYTES=%q: not a whole number of bytes", value)
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES")); value != "" {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
+			c.MaxAPIRequestBodyBytes = parsed
+		} else {
+			log.Printf("WARNING: ignoring ATRYUM_MAX_API_REQUEST_BODY_BYTES=%q: not a whole number of bytes", value)
 		}
 	}
 }

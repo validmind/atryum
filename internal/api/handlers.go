@@ -200,6 +200,9 @@ type Handler struct {
 	operatorToken         string
 	authValidator         *auth.Validator
 	apiKeyAuth            auth.APIKeyConfig
+	// Request body limits (see SetRequestBodyLimits); zero is the default.
+	maxRequestBody    int64
+	maxAPIRequestBody int64
 
 	// Identity model (see SetIdentityStores / SetAuthz). keyResolver
 	// authenticates atr_ API keys on the agent runtime routes; authorizer
@@ -645,9 +648,9 @@ func toStoreManagedAgentBindings(agentCUID string, bindings []OperatorManagedAge
 
 // agentIDConflict returns the first of agentIDs that already names another
 // agent, as one of its aliases or as the Claude Managed Agent bound to it,
-// and that agent's name. Agents resolve by alias before binding, so an alias
-// on a bound Claude agent ID would take over that agent's calls, rules and
-// charter.
+// and that agent's name. A binding wins over an alias when Atryum resolves
+// an agent, so such an alias would do nothing; it is refused so that each ID
+// names one agent.
 func (h *Handler) agentIDConflict(ctx context.Context, excludeID string, agentIDs []string) (conflictID, ownerName string, err error) {
 	conflictID, ownerName, err = h.agentsRepo.CheckAgentIDConflict(ctx, excludeID, agentIDs)
 	if err != nil || conflictID != "" || h.managedAgentBindings == nil {
@@ -709,9 +712,9 @@ func (h *Handler) claimManagedAgentBindings(ctx context.Context, agentCUID strin
 	if h.managedAgents == nil {
 		return nil, fmt.Errorf("managed agents bridge not configured (set [managed_agents].api_key)")
 	}
-	// An alias wins over a binding when Atryum resolves an agent, so a Claude
-	// agent ID another agent has as an alias can't be bound here unless force
-	// (admin only) takes the alias off that agent. The returned IDs are the
+	// A Claude agent ID another agent has as an alias can't be bound here
+	// unless force (admin only) takes the alias off that agent, so each ID
+	// names one agent. The returned IDs are the
 	// ones to drop; the caller does that once its own writes have succeeded,
 	// so a failed write doesn't leave the other agent without its aliases.
 	ids := make([]string, 0, len(bindings))
@@ -1279,26 +1282,30 @@ func (h *Handler) Routes() http.Handler {
 		mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 		mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 		mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-		mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
+		mux.Handle("/api/v1/external/sessions", limitBody(h.apiRequestBodyLimit(), h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
 		for _, register := range h.extraRoutes {
 			register(mux)
 		}
-		return mux
+		return limitBody(h.requestBodyLimit(), mux)
 	}
 	operatorAuthMW := auth.OperatorMiddleware(h.authValidator, h.apiKeyAuth, auth.MiddlewareOptions{SkipVerify: h.authDebugSkip, DebugLogIdentity: h.debug, OperatorToken: h.operatorToken}, h.userProvisioner)
+	// small: the operator and agent-management API takes small JSON bodies.
+	small := func(next http.Handler) http.Handler {
+		return limitBody(h.apiRequestBodyLimit(), next)
+	}
 	// operator: authenticated + admin role (the historical operator API).
 	operator := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(auth.RequireAdmin(fn))
+		return small(operatorAuthMW(auth.RequireAdmin(fn)))
 	}
 	// member: authenticated, any role; the handler authorizes per resource.
 	member := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(fn)
+		return small(operatorAuthMW(fn))
 	}
 	mux.HandleFunc("/mcp", h.mcpRootNotFound)
 	mux.Handle("/mcp/", mcpHandler)
 	mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 	mux.HandleFunc("/api/v1/auth/config", h.authConfig)
-	mux.HandleFunc("/api/v1/auth/operator-token", h.operatorTokenSession)
+	mux.Handle("/api/v1/auth/operator-token", limitBody(operatorTokenBodyLimit, http.HandlerFunc(h.operatorTokenSession)))
 	mux.Handle("/api/v1/review/invocations", operator(h.reviewInvocations))
 	mux.Handle("/api/v1/review/invocations/stream", operator(h.reviewInvocationStream))
 	mux.Handle("/api/v1/review/invocations/", operator(h.reviewInvocationDetail))
@@ -1325,12 +1332,12 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("/api/v1/managed-agents/sessions/", operator(h.operatorManagedAgentSessionDetail))
 	mux.Handle("/api/v1/managed-agents/sessions", operator(h.operatorManagedAgentSessions))
 	agentRulesHandler := h.agentRuntimeHandler(http.HandlerFunc(h.agentRules))
-	mux.Handle("/api/v1/agent/rules", agentRulesHandler)
+	mux.Handle("/api/v1/agent/rules", small(agentRulesHandler))
 	mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 	mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-	mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
-	mux.Handle("/api/v1/external/plans", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans)))
-	mux.Handle("/api/v1/external/plans/", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail)))
+	mux.Handle("/api/v1/external/sessions", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
+	mux.Handle("/api/v1/external/plans", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans))))
+	mux.Handle("/api/v1/external/plans/", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail))))
 	mux.Handle("/api/v1/plans", operator(h.reviewPlans))
 	mux.Handle("/api/v1/plans/stream", operator(h.reviewPlanStream))
 	mux.Handle("/api/v1/plans/", operator(h.reviewPlanDetail))
@@ -1347,7 +1354,8 @@ func (h *Handler) Routes() http.Handler {
 	for _, register := range h.authenticatedRoutes {
 		register(mux, operatorAuthMW)
 	}
-	return mux
+	// The ceiling covers every route, an embedder's included.
+	return limitBody(h.requestBodyLimit(), mux)
 }
 
 // RequireAgentIdentity makes every agent route reject a request without a
@@ -1503,7 +1511,8 @@ func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token string `json:"token"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		// The route limits the body to operatorTokenBodyLimit.
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -1834,9 +1843,9 @@ func newAgentRulesResponse(agentID, server, tool string) AgentRulesResponse {
 // agents.id that rules are scoped by. It mirrors the lookup order of the
 // enforcement path (agentsLookupAdapter in pkg/atryum): key-authenticated
 // agents carry agents.id itself as their identity, so the primary key is
-// tried before the legacy agent_ids alias list. Keeping both paths in step
-// matters because this one feeds the advisory /agent/rules response and the
-// MCP tools/list policy annotations; if they diverged an agent would be told
+// tried first, then a Claude Managed Agent binding, then the legacy agent_ids
+// alias list. Keeping both paths in step matters because this one feeds the
+// advisory /agent/rules response and the MCP tools/list policy annotations; if they diverged an agent would be told
 // one disposition and enforced another.
 func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string) string {
 	if h.agentsRepo == nil {
@@ -1845,6 +1854,13 @@ func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string
 	if agentID != "" {
 		if rec, err := h.agentsRepo.Get(ctx, agentID); err == nil && rec.ID != "" {
 			return rec.ID
+		}
+		if h.managedAgentBindings != nil {
+			if binding, err := h.managedAgentBindings.GetByClaudeAgentID(ctx, "", agentID); err == nil {
+				if rec, err := h.agentsRepo.Get(ctx, binding.AgentCUID); err == nil && rec.ID != "" {
+					return rec.ID
+				}
+			}
 		}
 		if rec, err := h.agentsRepo.GetByAgentID(ctx, agentID); err == nil {
 			return rec.ID
@@ -1942,6 +1958,9 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	started := time.Now()
 	var req mcp.Envelope
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if writeIfBodyTooLarge(w, r, err) {
+			return
+		}
 		h.writeRPCError(w, nil, -32700, "parse error")
 		return
 	}
@@ -2633,7 +2652,9 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/approve")
 		id = strings.TrimSuffix(id, "/")
 		var req ApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if req.CreateRule != nil {
 			if err := validateRuleInput(*req.CreateRule); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -2692,7 +2713,9 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/deny")
 		id = strings.TrimSuffix(id, "/")
 		var req DenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if req.CreateRule != nil {
 			if err := validateRuleInput(*req.CreateRule); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -4116,6 +4139,20 @@ func (h *Handler) operatorAgentDetail(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, "agent not found")
 			return
 		}
+		// Deleting an agent drops its Claude Managed Agent bindings with it,
+		// which disconnects them as a PATCH that removes them would, so it is
+		// an admin's call too.
+		if h.managedAgentBindings != nil && !h.isAdmin(r) {
+			bound, err := h.managedAgentBindings.ListByAgent(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to check Claude Managed Agent bindings")
+				return
+			}
+			if len(bound) > 0 {
+				writeError(w, http.StatusForbidden, errManagedAgentsAdminOnly)
+				return
+			}
+		}
 		if record.VMOrganizationCUID != "" {
 			writeError(w, http.StatusConflict, "synced agents are managed by ValidMind; change the org or record type in settings to remove them")
 			return
@@ -4802,8 +4839,7 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req invocation.CreateSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeError(w, http.StatusBadRequest, "invalid json")
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	agentID := auth.AgentIDFromContext(r.Context())
@@ -5040,7 +5076,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/approve"), "/")
 		var req PlanApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -5056,7 +5094,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/deny"), "/")
 		var req PlanDenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -5072,7 +5112,9 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/revise"), "/")
 		var req PlanReviseRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if strings.TrimSpace(req.Feedback) == "" {
 			writeError(w, http.StatusBadRequest, "feedback is required")
 			return

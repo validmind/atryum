@@ -1,6 +1,10 @@
 package invocation
 
-import "context"
+import (
+	"context"
+
+	rulespkg "github.com/validmind/atryum/pkg/policy"
+)
 
 // Rule actions.
 const (
@@ -39,24 +43,73 @@ type rulesStore interface {
 // rule matches and the caller should fall back to the global policy.
 //
 // The agentCUID is the Atryum-local agent record CUID used by ai_evaluation rules.
-func matchRules(rules []ApprovalRule, server, tool, agentCUID string) []ApprovalRule {
-	var matched []ApprovalRule
+//
+// Patterns are written for the names as sent, and a rule also matches a
+// different spelling of its server and tool names (case, full-width forms,
+// invisible characters, %XX escapes; see policy.Name), so an auto_deny rule
+// on "delete_file" holds against "DELETE_FILE". Such a spelling match never
+// makes the decision looser than the exact matches alone would. An auto_deny
+// rule matched by spelling is kept. A human_approval rule matched by spelling
+// is kept unless what would decide without it denies: the next exact match
+// after it when that is an auto_deny rule, or, with no exact match after it,
+// the caller's fallback when fallbackDenies (nil for a fallback that never
+// denies) reports that it would deny. An ai_evaluation rule matched by
+// spelling comes back as a human_approval rule, under the same condition: a
+// person decides and the model isn't asked. An auto_approve rule matches only
+// the names as sent.
+func matchRules(rules []ApprovalRule, server, tool, agentCUID string, fallbackDenies func() bool) []ApprovalRule {
+	var (
+		matched []ApprovalRule
+		exact   []bool
+	)
 	for _, r := range rules {
 		if !r.Enabled {
-			continue
-		}
-		if !matchPatterns(r.ServerPatterns, server) {
-			continue
-		}
-		if !matchPatterns(r.ToolPatterns, tool) {
 			continue
 		}
 		if !matchAgentCUIDs(r.AgentCUIDs, agentCUID) {
 			continue
 		}
-		matched = append(matched, r)
+		if matchPatterns(r.ServerPatterns, server) && matchPatterns(r.ToolPatterns, tool) {
+			matched, exact = append(matched, r), append(exact, true)
+			continue
+		}
+		if !matchNames(r.ServerPatterns, server) || !matchNames(r.ToolPatterns, tool) {
+			continue
+		}
+		switch r.Action {
+		case RuleActionAutoDeny, RuleActionHumanApproval:
+		case RuleActionAIEvaluation:
+			// The model would judge a name the rule wasn't written for: a
+			// person decides instead, as pkg/policy does for a judge rule.
+			r.Action = RuleActionHumanApproval
+		default:
+			continue
+		}
+		matched, exact = append(matched, r), append(exact, false)
 	}
-	return matched
+	// A human_approval rule matched only by spelling stands in for the next
+	// exact match after it (or the fallback), so it goes when that one denies.
+	// An ai_evaluation rule there could deny too, but could as well approve:
+	// a person deciding is the safer of the two.
+	out := matched[:0:0]
+	for i, r := range matched {
+		if !exact[i] && r.Action == RuleActionHumanApproval && nextDenies(matched[i+1:], exact[i+1:], fallbackDenies) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// nextDenies reports whether the first exactly matching rule in rules is an
+// auto_deny rule or, when none matches exactly, whether the fallback denies.
+func nextDenies(rules []ApprovalRule, exact []bool, fallbackDenies func() bool) bool {
+	for i, r := range rules {
+		if exact[i] {
+			return r.Action == RuleActionAutoDeny
+		}
+	}
+	return fallbackDenies != nil && fallbackDenies()
 }
 
 // matchAgentCUIDs returns true when cuids is empty (match all) or contains agentCUID.
@@ -80,6 +133,21 @@ func matchPatterns(patterns []string, value string) bool {
 	}
 	for _, p := range patterns {
 		if p == "*" || p == value {
+			return true
+		}
+	}
+	return false
+}
+
+// matchNames is matchPatterns with patterns and value both put through
+// policy.Name, so different spellings of one name compare equal.
+func matchNames(patterns []string, value string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	v := rulespkg.Name(value)
+	for _, p := range patterns {
+		if p == "*" || rulespkg.Name(p) == v {
 			return true
 		}
 	}
