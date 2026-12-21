@@ -44,6 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `PATCH /api/v1/external/invocations/{id}` records one outcome per
+  invocation. Two reports sent at the same moment could both be written, so
+  the second overwrote a finished invocation's status, result and completion
+  time, or moved it back to `executing`, leaving contradictory events in the
+  audit log. Now each report is written only if the invocation is still in
+  the status it was read in: the loser gets `409 Conflict` and changes
+  nothing. Repeating the recorded outcome still returns `200`. The endpoint
+  also accepted reports for calls the gateway proxied itself (`/mcp/{server}`
+  or `POST /api/v1/invocations`), so an agent could report a result for its
+  own call that the upstream never returned. Those now get `403 Forbidden`;
+  only invocations created by `POST /api/v1/external/invocations` accept
+  reports.
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each
