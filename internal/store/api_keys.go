@@ -88,10 +88,15 @@ func (r *APIKeysRepo) Get(ctx context.Context, id string) (APIKey, error) {
 }
 
 // ResolveActive looks up a key by token hash and returns it only if it is
-// currently valid: not revoked, not expired, and its creator (when set) is not
-// disabled. Any miss returns sql.ErrNoRows so callers cannot distinguish
-// "unknown", "revoked" and "creator disabled" (deliberately, to avoid leaking
-// state to unauthenticated callers).
+// currently valid: not revoked, not expired, its creator (when set) is not
+// disabled, and its creator may still issue keys for the agent — an admin, or
+// a member of the agent. The last check is what stops a key an admin issued on
+// an agent they don't belong to once they are demoted to member, however the
+// demotion happened (PATCH /users, an IdP login) and even if a cascade that
+// revokes keys failed part-way. A creator with no users row (an embedder's
+// principal) is unchanged. Any miss returns sql.ErrNoRows so callers cannot
+// distinguish "unknown", "revoked" and "creator disabled" (deliberately, to
+// avoid leaking state to unauthenticated callers).
 func (r *APIKeysRepo) ResolveActive(ctx context.Context, keyHash string, now time.Time) (APIKey, error) {
 	cols := make([]string, 0, len(apiKeyColumns))
 	for _, c := range apiKeyColumns {
@@ -103,6 +108,11 @@ func (r *APIKeysRepo) ResolveActive(ctx context.Context, keyHash string, now tim
 		Where(sq.Eq{"k.key_hash": keyHash}).
 		Where("k.revoked_at IS NULL").
 		Where("u.disabled_at IS NULL").
+		Where(sq.Or{
+			sq.Expr("u.id IS NULL"),
+			sq.Eq{"u.role": UserRoleAdmin},
+			sq.Expr("EXISTS (SELECT 1 FROM agent_members m WHERE m.agent_id = k.agent_id AND m.user_id = k.created_by)"),
+		}).
 		ToSql()
 	if err != nil {
 		return APIKey{}, err

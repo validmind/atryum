@@ -1946,10 +1946,13 @@ func (h *Handler) handleInvocation(w http.ResponseWriter, r *http.Request, serve
 }
 
 // submitErrorStatus is 409 for an idempotency key reused for a different
-// request, else 400.
+// request, 403 for a disabled agent, else 400.
 func submitErrorStatus(err error) int {
-	if errors.Is(err, invocation.ErrIdempotencyConflict) {
+	switch {
+	case errors.Is(err, invocation.ErrIdempotencyConflict):
 		return http.StatusConflict
+	case errors.Is(err, invocation.ErrAgentDisabled):
+		return http.StatusForbidden
 	}
 	return http.StatusBadRequest
 }
@@ -4907,7 +4910,11 @@ func (h *Handler) externalPlans(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := h.svc.SubmitPlan(r.Context(), req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, invocation.ErrAgentDisabled) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)

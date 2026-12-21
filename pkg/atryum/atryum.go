@@ -937,7 +937,7 @@ func (a *agentsLookupAdapter) GetByAgentID(ctx context.Context, agentID string) 
 }
 
 func toInvocationAgentRecord(rec store.AgentRecord) invocation.AgentRecord {
-	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}
+	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs), Disabled: !rec.Enabled}
 }
 
 func (a *agentsLookupAdapter) GetByVMCUID(ctx context.Context, vmCUID string) (invocation.AgentRecord, error) {
@@ -945,7 +945,7 @@ func (a *agentsLookupAdapter) GetByVMCUID(ctx context.Context, vmCUID string) (i
 	if err != nil {
 		return invocation.AgentRecord{}, err
 	}
-	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+	return toInvocationAgentRecord(rec), nil
 }
 
 // llmConfigsLookupAdapter bridges store.LLMConfigsRepo → invocation.LLMConfigProvider.
