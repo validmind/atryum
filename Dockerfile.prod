@@ -20,7 +20,8 @@ COPY ui/ .
 RUN npm run build
 
 # ── Stage 2: Build Go binary with embedded UI ─────────────────────────
-FROM golang:1.26-alpine AS builder
+# Patch release pinned: stdlib security fixes ship in Go patch releases.
+FROM golang:1.27.5-alpine AS builder
 ARG GO_LICENSES
 ARG ALLOWED_GO_LICENSES
 WORKDIR /src
@@ -63,5 +64,14 @@ COPY LICENSE NOTICE /usr/share/doc/atryum/
 COPY --from=builder /third_party_notices/ /usr/share/doc/atryum/third_party/
 COPY --from=ui /third_party_notices/ /usr/share/doc/atryum/third_party/
 COPY --from=builder /atryum /usr/local/bin/atryum
+# Run as an unprivileged user. /app is the working directory and holds the
+# default SQLite database (./atryum.db) and the operator token beside it, so
+# it must be writable by this UID. A volume mounted there from an older,
+# root-run image needs `chown -R 65532:65532` once (see CHANGELOG).
+RUN addgroup -S -g 65532 atryum \
+  && adduser -S -D -u 65532 -G atryum -h /home/atryum -s /sbin/nologin atryum \
+  && mkdir -p /app \
+  && chown atryum:atryum /app
 WORKDIR /app
+USER 65532:65532
 ENTRYPOINT ["atryum", "run", "-config", "/app/atryum.toml"]
