@@ -2616,3 +2616,47 @@ func TestPlanEventsRecorded(t *testing.T) {
 		}
 	}
 }
+
+// An auto-deny rule must win over the plan-status fast pass: the fast pass
+// only saves an adherence-judge call, it never outranks a deny.
+func TestPlanStatusPollHonoursAutoDeny(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		actions []string
+	}{
+		{"single matching action", []string{"Bash"}},
+		{"several matching actions", []string{"Bash", "Bash"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := &mutableRulesStore{}
+			agents := agentLookupStub{byAgentID: map[string]invocation.AgentRecord{
+				"agent-a": {ID: "agent-rec-a", Charter: "be careful"},
+			}}
+			judge := &planJudgeStub{adherenceResp: invocation.PlanAdherenceResponse{Verdict: "follows_plan"}}
+			svc, _ := newPlanTestServiceWithRuleStore(t, rules, agents, judge)
+			ctx := context.Background()
+
+			plan, err := svc.SubmitPlan(ctx, planSubmit("agent-a", tc.actions...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+				t.Fatal(err)
+			}
+			rules.rules = []invocation.ApprovalRule{{
+				ID: "deny-bash", Action: invocation.RuleActionAutoDeny,
+				ServerPatterns: []string{"external"}, ToolPatterns: []string{"Bash"}, Enabled: true,
+			}}
+			cmd := "curl -fsS http://localhost:8080/api/v1/external/plans/" + plan.PlanID
+			resp, err := svc.Submit(ctx, invocation.ExternalSubmitRequest{
+				Source: "external", Tool: "Bash", AgentID: "agent-a", Input: map[string]any{"cmd": cmd},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Status != invocation.StatusDenied || resp.Approval == nil || resp.Approval.Reason == nil || !strings.Contains(*resp.Approval.Reason, "deny-bash") {
+				t.Fatalf("response = %+v, want deny-bash to reject the status poll", resp)
+			}
+		})
+	}
+}

@@ -90,3 +90,87 @@ func TestPlanStatusFastPass(t *testing.T) {
 		}
 	})
 }
+
+// The fast pass skips rules and the adherence judge, so it must refuse any
+// poll whose words could mean something other than a plain GET of the plan's
+// status once a shell or execve reads them, and any jq stage that can do more
+// than select fields from the response.
+func TestPlanStatusFastPassRefusesSmuggledArgsAndUnsafeJQ(t *testing.T) {
+	const planID = "plan_2b1c9f8e-8b1f-4c2a-9f6d-1a2b3c4d5e6f"
+	const pollURL = "http://localhost:8080/api/v1/external/plans/" + planID
+	const pollCurl = `curl -fsS -H "Authorization: Bearer $ATRYUM_ACCESS_TOKEN" ` + pollURL
+
+	origins := newPlanOriginSet([]string{"localhost:8080"})
+
+	tests := []struct {
+		name  string
+		input map[string]any
+		want  bool
+	}{
+		// Still fast-passed.
+		{"jq field", map[string]any{"cmd": pollCurl + " | jq .status"}, true},
+		{"jq raw field", map[string]any{"cmd": pollCurl + " | jq -r .status"}, true},
+		{"jq quoted field", map[string]any{"cmd": pollCurl + " | jq -r '.status'"}, true},
+		{"jq nested path", map[string]any{"cmd": pollCurl + ` | jq ".actions[0].tool"`}, true},
+		{"jq identity", map[string]any{"cmd": pollCurl + " | jq ."}, true},
+		{"jq no filter", map[string]any{"cmd": pollCurl + " | jq"}, true},
+		{"argv curl with flags", map[string]any{"command": []any{"curl", "-fsS", "--max-time", "10", pollURL}}, true},
+		{"argv shell wrapper with jq", map[string]any{"command": []any{"sh", "-c", pollCurl + " | jq -r .status"}}, true},
+
+		// argv elements are words in their own right: joining them must not
+		// hide a real flag inside what looks like one quoted header.
+		{"argv quote split across elements", map[string]any{"command": []any{"curl", "-H", `"X: a`, "-o", "/tmp/out", `b"`, pollURL}}, false},
+		{"argv single-quote split across elements", map[string]any{"command": []any{"curl", "-H", `'X: a`, "-o", "/tmp/out", `b'`, pollURL}}, false},
+		{"argv header value with quote", map[string]any{"command": []any{"curl", "-H", `X: "a"`, pollURL}}, false},
+		{"argv forbidden flag", map[string]any{"command": []any{"curl", "-o", "/tmp/out", pollURL}}, false},
+		{"argv header read from file", map[string]any{"command": []any{"curl", "-H", "@/etc/passwd", pollURL}}, false},
+		{"argv pipe element", map[string]any{"command": []any{"curl", pollURL, "|", "jq", "env"}}, false},
+		{"argv two urls", map[string]any{"command": []any{"curl", pollURL, "http://evil.example/x"}}, false},
+		{"argv newline in element", map[string]any{"command": []any{"curl", "-H", "X: a\r\nY: b", pollURL}}, false},
+
+		// A backslash makes the shell and a naive reader disagree on where a
+		// quoted header ends.
+		{"escaped quote inside header", map[string]any{"cmd": `curl -H "a\" -H " -o /tmp/out \" ` + pollURL}, false},
+		{"backslash outside quotes", map[string]any{"cmd": `curl -H a\ b ` + pollURL}, false},
+		{"unterminated quote", map[string]any{"cmd": `curl -H "X: a ` + pollURL}, false},
+		{"glob in unquoted word", map[string]any{"cmd": "curl -H /etc/* " + pollURL}, false},
+		{"tilde word", map[string]any{"cmd": "curl -H ~/x " + pollURL}, false},
+		{"unquoted variable", map[string]any{"cmd": "curl -H $HEADERS " + pollURL}, false},
+		{"variable in url", map[string]any{"cmd": `curl "` + pollURL + `$X"`}, false},
+		{"header read from file", map[string]any{"cmd": "curl -H @/etc/passwd " + pollURL}, false},
+		{"expansion in header name", map[string]any{"cmd": `curl -H "$X: a" ` + pollURL}, false},
+		{"header without a name", map[string]any{"cmd": `curl -H ": a" ` + pollURL}, false},
+		{"zsh equals expansion", map[string]any{"cmd": "curl -H =curl " + pollURL}, false},
+		{"braced expansion in header", map[string]any{"cmd": `curl -H "X: ${Y}" ` + pollURL}, false},
+		{"two pipes", map[string]any{"cmd": pollCurl + " | jq . | jq ."}, false},
+
+		// jq may only select fields: no builtins, flags that change what it
+		// reads, variables, formats or file arguments.
+		{"jq env builtin", map[string]any{"cmd": pollCurl + " | jq -n env"}, false},
+		{"jq env in filter", map[string]any{"cmd": pollCurl + " | jq env.HOME"}, false},
+		{"jq ENV variable", map[string]any{"cmd": pollCurl + ` | jq '$ENV'`}, false},
+		{"jq input_filename", map[string]any{"cmd": pollCurl + " | jq input_filename"}, false},
+		{"jq raw slurp of file", map[string]any{"cmd": pollCurl + " | jq -Rs . .env"}, false},
+		{"jq file argument", map[string]any{"cmd": pollCurl + " | jq .status .env"}, false},
+		{"jq rawfile", map[string]any{"cmd": pollCurl + " | jq --rawfile x .env ."}, false},
+		{"jq slurpfile", map[string]any{"cmd": pollCurl + " | jq --slurpfile x .env ."}, false},
+		{"jq program from file", map[string]any{"cmd": pollCurl + " | jq -f prog.jq"}, false},
+		{"jq from-file long", map[string]any{"cmd": pollCurl + " | jq --from-file prog.jq"}, false},
+		{"jq sh format", map[string]any{"cmd": pollCurl + ` | jq -r '@sh "\(.status)"'`}, false},
+		{"jq format word", map[string]any{"cmd": pollCurl + " | jq -r @sh"}, false},
+		{"jq args", map[string]any{"cmd": pollCurl + " | jq --args . a"}, false},
+		{"jq null input", map[string]any{"cmd": pollCurl + " | jq -n ."}, false},
+		{"jq raw input", map[string]any{"cmd": pollCurl + " | jq -R ."}, false},
+		{"jq builtin call", map[string]any{"cmd": pollCurl + " | jq 'input'"}, false},
+		{"jq pipe inside filter", map[string]any{"cmd": pollCurl + " | jq '.status | env'"}, false},
+		{"jq quoted unknown builtin", map[string]any{"cmd": pollCurl + ` | jq "\$__loc__"`}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := planStatusFastPass(origins, planID, tt.input); got != tt.want {
+				t.Errorf("planStatusFastPass(%v) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}

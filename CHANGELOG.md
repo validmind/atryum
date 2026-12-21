@@ -44,6 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- An agent's poll of its own approved plan's status no longer gets past an
+  auto-deny rule. The poll used to be approved before invocation rules were
+  checked; now a matching auto-deny rule denies it like any other call.
+- The status-poll shortcut (which approves a poll of the agent's own plan
+  without asking the adherence judge) accepts a much narrower command, and
+  sends everything else to the judge as before:
+  - argv-style commands are checked one element at a time, and each element
+    must be a plain word with no quotes, spaces, `$` or other shell syntax;
+  - shell commands may use only plain words, single quotes, and double quotes
+    with `$NAME` (in header values only); backslashes, globs, `~`, `${...}`
+    and unterminated quotes are refused;
+  - curl headers must be `Name: value` (no `@file`);
+  - a trailing `| jq` may only select fields (`.status`, `.actions[0].tool`),
+    with `-r`/`-c`/`-M` at most: no builtins such as `env` or
+    `input_filename`, no `$ENV`, `@sh` formats, `-n`, `-R`, `-f`,
+    `--rawfile`, `--slurpfile` or file arguments.
+
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each

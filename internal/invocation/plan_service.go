@@ -848,14 +848,17 @@ const (
 )
 
 // approvedPlanPass gates an invocation against one candidate action from the
-// agent's active approved plan. A status poll of the plan fast-passes;
-// everything else must be confirmed by the adherence judge.
+// agent's active approved plan. A leading auto-deny rule denies first; then a
+// status poll of the plan fast-passes, and everything else must be confirmed
+// by the adherence judge.
 func (s *Service) approvedPlanPass(ctx context.Context, match approvedPlanMatch, agentRec AgentRecord, server, tool string, input map[string]any, extraContext string) (string, *float64, planGateOutcome) {
-	if planStatusFastPass(s.planPollOrigins, match.Plan.PlanID, input) {
-		return "matched approved plan " + match.Plan.PlanID + ": accessing approved plan status", nil, planGateApprove
-	}
+	// A leading auto-deny wins over everything, the status-poll fast pass
+	// included: the fast pass only saves a judge call, never outranks a deny.
 	if rule, denied := s.matchPlanExecutionRule(ctx, agentRec, server, tool); denied {
 		return "tool call denied by matching rule " + rule.ID + " before plan adherence review", nil, planGateDeny
+	}
+	if planStatusFastPass(s.planPollOrigins, match.Plan.PlanID, input) {
+		return "matched approved plan " + match.Plan.PlanID + ": accessing approved plan status", nil, planGateApprove
 	}
 	highestStep, found, err := s.highestExecutedPlanStep(ctx, match.Plan.PlanID)
 	if err != nil {
@@ -876,11 +879,11 @@ func (s *Service) approvedPlanPass(ctx context.Context, match approvedPlanMatch,
 // plan early. A call with no positive match is escalated when the judge is
 // uncertain and denied when it is outside every candidate.
 func (s *Service) ambiguousApprovedPlanPass(ctx context.Context, plan Plan, agentRec AgentRecord, server, tool string, input map[string]any, extraContext string) (approvedPlanMatch, string, *float64, planGateOutcome) {
-	if planStatusFastPass(s.planPollOrigins, plan.PlanID, input) {
-		return approvedPlanMatch{Plan: plan}, "matched approved plan " + plan.PlanID + ": accessing approved plan status", nil, planGateApprove
-	}
 	if rule, denied := s.matchPlanExecutionRule(ctx, agentRec, server, tool); denied {
 		return approvedPlanMatch{Plan: plan}, "tool call denied by matching rule " + rule.ID + " before plan adherence review", nil, planGateDeny
+	}
+	if planStatusFastPass(s.planPollOrigins, plan.PlanID, input) {
+		return approvedPlanMatch{Plan: plan}, "matched approved plan " + plan.PlanID + ": accessing approved plan status", nil, planGateApprove
 	}
 
 	highestStep, found, err := s.highestExecutedPlanStep(ctx, plan.PlanID)
@@ -1153,30 +1156,20 @@ func stripDefaultPort(scheme, host string) string {
 	return host
 }
 
-const planPollURLToken = `https?://[^\s"'` + "`" + `;|&<>(){}]+`
-
-// planPollCurlAllowedArg whitelists curl arguments that cannot change the
-// request from a plain GET, write the response anywhere, or weaken transport
-// security: read-only flags, timeouts, and headers. Notably absent:
-// -X/--request and -d/--data* (method/body changes), -o/-O (file writes),
-// -k/--insecure (a network attacker could impersonate the trusted origin),
-// and -L/--location (curl forwards -H headers — including Authorization —
-// to every redirect target, so a redirect could carry the bearer token off
-// the trusted origin; the status endpoint never redirects anyway).
-const planPollCurlAllowedArg = `-[fsSv]+` +
-	`|--(?:fail|silent|show-error|compressed)` +
-	`|(?:-m|--max-time|--connect-timeout)\s+\d+` +
-	`|-H\s+(?:"[^"]*"|'[^']*'|[^\s"']+)`
+const planPollURLToken = `https?://[^\s"'` + "`" + `;|&<>(){}$\\]+`
 
 var (
-	planPollCurlRe = regexp.MustCompile(
-		`^curl(?:\s+(?:` + planPollCurlAllowedArg + `))*` +
-			`\s+["']?(` + planPollURLToken + `)["']?` +
-			`(?:\s+(?:` + planPollCurlAllowedArg + `))*\s*$`)
 	planPollURLRe = regexp.MustCompile(`^` + planPollURLToken + `$`)
-	// A single trailing pipe to a plain jq filter is the only compound shell
-	// syntax a poll may use.
-	planPollJQRe = regexp.MustCompile(`^\|\s*jq(?:\s+[A-Za-z0-9_.,\[\]"' -]*)?$`)
+	// planPollJQPathRe is the only jq program a poll may pipe into: one or
+	// more comma-separated field paths such as .status or .actions[0].tool.
+	// No builtins (env, input, input_filename, ...), variables ($ENV),
+	// formats (@sh), pipes or string interpolation: jq can select fields from
+	// the response, nothing else.
+	planPollJQPathRe = regexp.MustCompile(
+		`^\.(?:[A-Za-z_][A-Za-z0-9_]*)?(?:\[\d*\])*(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[\d*\])*)*` +
+			`(?:,\.(?:[A-Za-z_][A-Za-z0-9_]*)?(?:\[\d*\])*(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[\d*\])*)*)*$`)
+	planPollDigitsRe     = regexp.MustCompile(`^\d{1,6}$`)
+	planPollHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 )
 
 func planStatusFastPass(origins planOriginSet, planID string, input map[string]any) bool {
@@ -1216,8 +1209,21 @@ func planStatusFastPass(origins planOriginSet, planID string, input map[string]a
 	return matched
 }
 
+// planPollWord is one word of a poll command after shell quoting is
+// resolved. expands is set when the word carries a "$NAME" expansion inside
+// double quotes: its final text is unknown, so it may only be a header value.
+type planPollWord struct {
+	text    string
+	expands bool
+}
+
 // planStatusPollArgv matches argv-style command fields: either the curl argv
-// itself or a shell -c wrapper around a single poll command.
+// itself or a shell -c wrapper around a single poll command. Each argv
+// element is checked as the word it is: elements are never joined and
+// re-read, since a joined string can parse differently from what execve
+// runs. An element must also read as that same single word if a harness
+// does join argv into a shell line, so only plain shell-safe characters are
+// accepted.
 func planStatusPollArgv(origins planOriginSet, planID string, argv []any) bool {
 	parts := make([]string, 0, len(argv))
 	for _, item := range argv {
@@ -1231,31 +1237,225 @@ func planStatusPollArgv(origins planOriginSet, planID string, argv []any) bool {
 		(parts[1] == "-c" || parts[1] == "-lc") {
 		return planStatusPollValue(origins, planID, parts[2])
 	}
-	return planStatusPollValue(origins, planID, strings.Join(parts, " "))
+	words := make([]planPollWord, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || !planPollBareWord(p) {
+			return false
+		}
+		words = append(words, planPollWord{text: p})
+	}
+	return planPollCurlWords(origins, planID, words)
 }
 
 // planStatusPollValue reports whether the value in its ENTIRETY is a
 // read-only fetch of the plan's status from a trusted origin: either the
-// bare status URL, or a whitelisted curl GET of it, optionally piped to jq.
+// bare status URL, or a whitelisted curl GET of it, optionally piped to a
+// jq field selector.
 func planStatusPollValue(origins planOriginSet, planID, value string) bool {
 	text := strings.TrimSpace(value)
-	if text == "" || strings.ContainsAny(text, "`;&<>(){}\n\r") {
+	if text == "" {
 		return false
-	}
-	if i := strings.IndexByte(text, '|'); i >= 0 {
-		if !planPollJQRe.MatchString(text[i:]) {
-			return false
-		}
-		text = strings.TrimSpace(text[:i])
 	}
 	if planPollURLRe.MatchString(text) {
 		return planPollURLMatches(origins, planID, text)
 	}
-	m := planPollCurlRe.FindStringSubmatch(text)
-	if m == nil {
+	stages, ok := planPollShellWords(text)
+	if !ok || len(stages) == 0 || len(stages) > 2 {
 		return false
 	}
-	return planPollURLMatches(origins, planID, m[1])
+	if len(stages) == 2 && !planPollJQWords(stages[1]) {
+		return false
+	}
+	return planPollCurlWords(origins, planID, stages[0])
+}
+
+// planPollBareWord reports whether s needs no quoting in a shell: only
+// characters that no shell expands, splits or treats as syntax.
+func planPollBareWord(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !planPollBareChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func planPollBareChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("_-./:,@%+", c) >= 0
+}
+
+// planPollShellWords splits a command line into pipeline stages of words
+// using a deliberately small subset of POSIX shell syntax, and refuses
+// anything outside it rather than guessing how a shell would read it:
+//
+//   - unquoted words of plainly safe characters (no globs, ~, $, \, #, !);
+//   - single-quoted strings of printable characters, taken literally;
+//   - double-quoted strings of printable characters with no \, `, or !, where
+//     $ may only start a plain $NAME expansion;
+//   - a | between words, separating pipeline stages.
+//
+// Any control character, unterminated quote, or other shell syntax fails.
+func planPollShellWords(s string) ([][]planPollWord, bool) {
+	var stages [][]planPollWord
+	var words []planPollWord
+	var cur strings.Builder
+	inWord, expands := false, false
+	flush := func() {
+		if inWord {
+			words = append(words, planPollWord{text: cur.String(), expands: expands})
+		}
+		cur.Reset()
+		inWord, expands = false, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t':
+			flush()
+		case c == '|':
+			flush()
+			if len(words) == 0 {
+				return nil, false
+			}
+			stages = append(stages, words)
+			words = nil
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return nil, false
+			}
+			lit := s[i+1 : i+1+j]
+			if !planPollPrintable(lit) {
+				return nil, false
+			}
+			cur.WriteString(lit)
+			inWord = true
+			i += j + 1
+		case c == '"':
+			j := strings.IndexByte(s[i+1:], '"')
+			if j < 0 {
+				return nil, false
+			}
+			lit := s[i+1 : i+1+j]
+			if !planPollPrintable(lit) || strings.ContainsAny(lit, "\\`!") {
+				return nil, false
+			}
+			for k := 0; k < len(lit); k++ {
+				if lit[k] != '$' {
+					continue
+				}
+				n := k + 1
+				for n < len(lit) && (lit[n] == '_' || lit[n] >= 'a' && lit[n] <= 'z' ||
+					lit[n] >= 'A' && lit[n] <= 'Z' || n > k+1 && lit[n] >= '0' && lit[n] <= '9') {
+					n++
+				}
+				if n == k+1 {
+					return nil, false
+				}
+				expands = true
+				k = n - 1
+			}
+			cur.WriteString(lit)
+			inWord = true
+			i += j + 1
+		case planPollBareChar(c):
+			cur.WriteByte(c)
+			inWord = true
+		default:
+			return nil, false
+		}
+	}
+	flush()
+	if len(words) == 0 {
+		return nil, false
+	}
+	return append(stages, words), true
+}
+
+func planPollPrintable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// planPollCurlWords accepts curl followed by allowlisted arguments and
+// exactly one URL, the plan's status URL on a trusted origin. The allowlist
+// holds read-only flags, timeouts and headers. Notably absent: -X/--request
+// and -d/--data* (method/body changes), -o/-O (file writes), -K/--config
+// (more arguments from a file), -k/--insecure (a network attacker could
+// impersonate the trusted origin), and -L/--location (curl forwards -H
+// headers — including Authorization — to every redirect target, so a
+// redirect could carry the bearer token off the trusted origin; the status
+// endpoint never redirects anyway).
+func planPollCurlWords(origins planOriginSet, planID string, words []planPollWord) bool {
+	if len(words) < 2 || words[0].expands || words[0].text != "curl" {
+		return false
+	}
+	urls := 0
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		switch {
+		case w.expands:
+			return false
+		case w.text == "-H" || w.text == "--header":
+			if i+1 >= len(words) {
+				return false
+			}
+			i++
+			// A header is a literal Name: value. The name check also keeps
+			// out @file (read headers from a file) and a leading - (a flag);
+			// a "$NAME" expansion may only appear in the value.
+			name, _, ok := strings.Cut(words[i].text, ":")
+			if !ok || !planPollHeaderNameRe.MatchString(name) {
+				return false
+			}
+		case w.text == "-m" || w.text == "--max-time" || w.text == "--connect-timeout":
+			if i+1 >= len(words) || words[i+1].expands || !planPollDigitsRe.MatchString(words[i+1].text) {
+				return false
+			}
+			i++
+		case w.text == "--fail" || w.text == "--silent" || w.text == "--show-error" || w.text == "--compressed":
+		case len(w.text) > 1 && w.text[0] == '-' && strings.Trim(w.text[1:], "fsSv") == "" && w.text[1] != '-':
+		default:
+			if urls > 0 || !planPollURLRe.MatchString(w.text) || !planPollURLMatches(origins, planID, w.text) {
+				return false
+			}
+			urls++
+		}
+	}
+	return urls == 1
+}
+
+// planPollJQWords accepts jq, at most -r/-c style output flags, and at most
+// one field-selector program. Anything that makes jq read something other
+// than the curl output on stdin (-n, -R, --rawfile, --slurpfile, -f, file
+// arguments) or compute anything beyond selecting fields is refused.
+func planPollJQWords(words []planPollWord) bool {
+	if len(words) == 0 || words[0].expands || words[0].text != "jq" {
+		return false
+	}
+	programs := 0
+	for _, w := range words[1:] {
+		if w.expands {
+			return false
+		}
+		switch w.text {
+		case "-r", "--raw-output", "-c", "--compact-output", "-M", "--monochrome-output":
+			continue
+		}
+		if programs > 0 || !planPollJQPathRe.MatchString(w.text) {
+			return false
+		}
+		programs++
+	}
+	return true
 }
 
 func planPollURLMatches(origins planOriginSet, planID, raw string) bool {
