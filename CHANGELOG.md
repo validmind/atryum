@@ -105,7 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member gets 403 and nothing is written. Admins, no-auth deployments and the
   operator token are unchanged. Agents members created before keep their
   owners, and those owners can still issue and revoke keys for them; review
-  them on the **Agents** page. The console hides **New Agent** from members,
+  them on the **Agents** page. The console hides **New Agent** and **Sync from ValidMind** (also admin-only) from members,
   and `atryum setup claude` and `atryum agent create` tell a member to have an
   admin create the agent and add them, then pick it with `--agent`. Embedding
   programs with their own authorizer (`atryum.WithAuthorizer`) decide

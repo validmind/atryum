@@ -842,7 +842,7 @@ const Agents: React.FC = () => {
               <ContentPageTitle>Agents</ContentPageTitle>
             </HStack>
             <HStack gap={2}>
-              {isConnected && (
+              {isAdmin && isConnected && (
                 <Button
                   size="sm"
                   variant="outline"
