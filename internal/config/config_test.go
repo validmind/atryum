@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -176,5 +179,63 @@ func TestLoadPlansTTLBounds(t *testing.T) {
 	}
 	if _, err = Load(write("negative.toml", "[plans]\nmax_ttl_seconds = -1\n")); err == nil {
 		t.Fatal("negative ttl must fail to load")
+	}
+}
+
+func TestLoadRequestBodyLimits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "atryum.toml")
+	if err := os.WriteFile(path, []byte(`[server]
+max_request_body_bytes = 33554432
+max_api_request_body_bytes = 2097152
+`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.MaxRequestBodyBytes != 32<<20 || cfg.Server.MaxAPIRequestBodyBytes != 2<<20 {
+		t.Fatalf("TOML limits = %d, %d", cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	}
+
+	t.Setenv("ATRYUM_MAX_REQUEST_BODY_BYTES", "67108864")
+	t.Setenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES", "4194304")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.MaxRequestBodyBytes != 64<<20 || cfg.Server.MaxAPIRequestBodyBytes != 4<<20 {
+		t.Fatalf("env limits = %d, %d", cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	}
+
+	// Unset, both stay zero: the server then uses its defaults (10 MiB, 1 MiB).
+	t.Setenv("ATRYUM_MAX_REQUEST_BODY_BYTES", "")
+	t.Setenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES", "")
+	cfg, err = Load(filepath.Join(dir, "missing.toml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.MaxRequestBodyBytes != 0 || cfg.Server.MaxAPIRequestBodyBytes != 0 {
+		t.Fatalf("unset limits = %d, %d", cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	}
+}
+
+func TestLoadRequestBodyLimitsWarnsOnBadEnv(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Setenv("ATRYUM_MAX_REQUEST_BODY_BYTES", "10MiB")
+	t.Setenv("ATRYUM_MAX_API_REQUEST_BODY_BYTES", "")
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.MaxRequestBodyBytes != 0 {
+		t.Fatalf("MaxRequestBodyBytes = %d, want 0 (default)", cfg.Server.MaxRequestBodyBytes)
+	}
+	if !strings.Contains(buf.String(), `WARNING: ignoring ATRYUM_MAX_REQUEST_BODY_BYTES="10MiB"`) {
+		t.Fatalf("log = %q", buf.String())
 	}
 }
