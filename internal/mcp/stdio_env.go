@@ -92,14 +92,19 @@ func stdioSecretLookingName(name string) bool {
 // server is saved or loaded from config. It refuses names that are Atryum's
 // own settings and logs, by name only, those that look like credentials.
 func CheckStdioPassthrough(server string, env map[string]string) error {
-	var refused, secretLooking []string
+	var refused, secretLooking, malformed []string
 	for _, name := range stdioPassthroughNames(env) {
 		switch {
+		case strings.ContainsAny(name, "*?;:=$\"'`()[]{}<>|&!"):
+			malformed = append(malformed, name)
 		case stdioRefusedPassthrough(name):
 			refused = append(refused, name)
 		case stdioSecretLookingName(name):
 			secretLooking = append(secretLooking, name)
 		}
+	}
+	if len(malformed) > 0 {
+		return fmt.Errorf("%s holds entries that aren't variable names (%s); list names separated by commas or spaces, with no wildcards", StdioPassthroughEnvKey, strings.Join(malformed, ", "))
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf("%s can't pass Atryum's own settings (%s) to a stdio server; set the value the server needs in its env instead", StdioPassthroughEnvKey, strings.Join(refused, ", "))

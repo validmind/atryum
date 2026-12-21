@@ -252,3 +252,42 @@ func TestStdioPassthroughKeyAnyCase(t *testing.T) {
 		t.Fatal("CheckStdioPassthrough accepted a refused name under a lower-case key")
 	}
 }
+
+// Test on a "shortcut" server whose token comes from the host by passthrough
+// reaches initialize instead of reporting a missing credential.
+func TestStdioConnectionTestCountsPassthroughCredential(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHORTCUT_API_TOKEN", "x")
+	res := NewHTTPClient().TestConnection(context.Background(), Upstream{
+		Name:    "shortcut",
+		Enabled: true,
+		Mode:    UpstreamModeStdio,
+		Command: exe,
+		Args:    []string{"-test.run=^TestStdioHelperProcess$"},
+		Env: map[string]string{
+			stdioHelperFlag:        "1",
+			stdioHelperDumpEnv:     filepath.Join(t.TempDir(), "env"),
+			StdioPassthroughEnvKey: "SHORTCUT_API_TOKEN",
+		},
+	})
+	if res.Message == "missing credential environment variable" || res.Message == "server is disabled" {
+		t.Fatalf("Test = %+v, want the passthrough token counted as a credential", res)
+	}
+}
+
+// A passthrough entry that can't be a variable name is refused, so a glob or
+// a wrong separator fails on save instead of silently passing nothing.
+func TestCheckStdioPassthroughRefusesNonNames(t *testing.T) {
+	for _, list := range []string{"NPM_CONFIG_*", "HTTPS_PROXY;NO_PROXY", "HTTPS_PROXY:NO_PROXY", `"HTTPS_PROXY"`, "A=B", "$HOME"} {
+		err := CheckStdioPassthrough("srv", map[string]string{StdioPassthroughEnvKey: list})
+		if err == nil || !strings.Contains(err.Error(), "separated by commas or spaces") {
+			t.Errorf("list %q: err = %v, want a refusal explaining the format", list, err)
+		}
+	}
+	if err := CheckStdioPassthrough("srv", map[string]string{StdioPassthroughEnvKey: "HTTPS_PROXY, NO_PROXY npm_config_cache"}); err != nil {
+		t.Errorf("valid list refused: %v", err)
+	}
+}

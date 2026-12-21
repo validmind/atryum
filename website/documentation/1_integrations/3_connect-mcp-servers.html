@@ -70,7 +70,7 @@
 
         <div class="code-block"><pre><code class="language-json">{&quot;SHORTCUT_API_TOKEN&quot;: &quot;&lt;token&gt;&quot;}</code></pre><button class="copy-btn code-block-copy-btn" type="button" data-command="{&quot;SHORTCUT_API_TOKEN&quot;: &quot;&lt;token&gt;&quot;}" aria-label="Copy code block"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span></button></div>
 
-        <p>To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in <code>ATRYUM_PASSTHROUGH_ENV</code> in that server's <strong>Env</strong>. Separate names with commas or spaces:</p>
+        <p>To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in <code>ATRYUM_PASSTHROUGH_ENV</code> in that server's <strong>Env</strong>. Separate names with commas or spaces, and list each one in full: wildcards aren't supported, and saving a list that holds one, or another character a variable name can't have, is refused.</p>
 
         <div class="code-block"><pre><code class="language-json">{&quot;ATRYUM_PASSTHROUGH_ENV&quot;: &quot;HTTPS_PROXY, NO_PROXY&quot;}</code></pre><button class="copy-btn code-block-copy-btn" type="button" data-command="{&quot;ATRYUM_PASSTHROUGH_ENV&quot;: &quot;HTTPS_PROXY, NO_PROXY&quot;}" aria-label="Copy code block"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span></button></div>
 
@@ -82,7 +82,7 @@
 
         <p>Names that look like credentials, such as ones containing <code>TOKEN</code>, <code>SECRET</code>, <code>KEY</code> or <code>PASSWORD</code>, or starting with <code>AWS_</code>, are allowed, but Atryum logs a warning naming them (never their values) when the server is saved or the config is loaded. Check that you mean to hand that credential to the server.</p>
 
-        <aside class="docs-callout"><p><strong>Upgrading:</strong> before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, <code>NODE_OPTIONS</code> or an <code>NPM_CONFIG_*</code> setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's <strong>Env</strong>, or name the variable in <code>ATRYUM_PASSTHROUGH_ENV</code>, then click <strong>Test</strong>.</p></aside>
+        <aside class="docs-callout"><p><strong>Upgrading:</strong> before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, <code>NODE_OPTIONS</code> or an <code>NPM_CONFIG_*</code> setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's <strong>Env</strong>, or name each variable in <code>ATRYUM_PASSTHROUGH_ENV</code> (each <code>NPM_CONFIG_*</code> setting by its full name), then click <strong>Test</strong>.</p></aside>
 
         <h2 id="add-http-mcp-servers-with-bearer-tokens">Add HTTP MCP servers with bearer tokens</h2>
 

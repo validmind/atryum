@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Upgrading:** a stdio server that read a value, such as an API key, from a
   variable set for Atryum now fails to start or authenticate. Set the value in
   the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
-  test the server.
+  test the server. List names in full, separated by commas or spaces: a list
+  holding a wildcard or another character a name can't have is refused.
 
 - Rules on a tool or server name now hold against other spellings of that
   name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies

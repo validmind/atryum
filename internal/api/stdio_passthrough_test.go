@@ -49,3 +49,20 @@ func TestOperatorServerSaveRefusesAtryumSettingsInPassthrough(t *testing.T) {
 		t.Fatalf("update status = %d, want 400; body=%s", w.Code, w.Body.String())
 	}
 }
+
+// A passthrough list with a glob or a wrong separator is refused on save
+// with a 400 that explains the format, instead of passing nothing.
+func TestOperatorServerSaveRefusesMalformedPassthrough(t *testing.T) {
+	svc, repo := newCredentialTestService(t)
+	h := NewHandler(&stubService{}, svc, nil, nil, nil, nil, nil, nil, nil, nil)
+	body, _ := json.Marshal(OperatorServerUpsertRequest{Name: "local", Mode: string(mcp.UpstreamModeStdio), Command: "npx", Args: []string{"-y", "pkg"}, Env: map[string]string{"ATRYUM_PASSTHROUGH_ENV": "NPM_CONFIG_*"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/servers", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	h.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "NPM_CONFIG_*") {
+		t.Fatalf("create = %d %s, want 400 naming the entry", w.Code, w.Body.String())
+	}
+	if _, err := repo.GetServerAny(context.Background(), "local"); err == nil {
+		t.Fatal("a refused server was saved")
+	}
+}

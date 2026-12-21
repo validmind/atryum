@@ -55,7 +55,7 @@ Put the values a server needs, such as its API token, in its **Env**:
 {"SHORTCUT_API_TOKEN": "<token>"}
 ```
 
-To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in `ATRYUM_PASSTHROUGH_ENV` in that server's **Env**. Separate names with commas or spaces:
+To pass a variable from Atryum's host to one server without copying its value, for example a proxy setting, list its name in `ATRYUM_PASSTHROUGH_ENV` in that server's **Env**. Separate names with commas or spaces, and list each one in full: wildcards aren't supported, and saving a list that holds one, or another character a variable name can't have, is refused.
 
 ```json
 {"ATRYUM_PASSTHROUGH_ENV": "HTTPS_PROXY, NO_PROXY"}
@@ -74,7 +74,7 @@ A stdio server runs as the same operating system user as Atryum, so only run pro
 Names that look like credentials, such as ones containing `TOKEN`, `SECRET`, `KEY` or `PASSWORD`, or starting with `AWS_`, are allowed, but Atryum logs a warning naming them (never their values) when the server is saved or the config is loaded. Check that you mean to hand that credential to the server.
 
 :::
-**Upgrading:** before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, `NODE_OPTIONS` or an `NPM_CONFIG_*` setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's **Env**, or name the variable in `ATRYUM_PASSTHROUGH_ENV`, then click **Test**.
+**Upgrading:** before this release, stdio servers got Atryum's whole environment. A server that relied on that, for example one that read its API key, `NODE_OPTIONS` or an `NPM_CONFIG_*` setting from a variable set for Atryum, now fails to start or to authenticate. Set the value in the server's **Env**, or name each variable in `ATRYUM_PASSTHROUGH_ENV` (each `NPM_CONFIG_*` setting by its full name), then click **Test**.
 :::
 
 ## Add HTTP MCP servers with bearer tokens
