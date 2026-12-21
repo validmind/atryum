@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"github.com/validmind/atryum/internal/invocation/policy"
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/secrets"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/telemetry"
@@ -230,6 +232,12 @@ func runServer(args []string, o options) error {
 	if err := configureLogging(cfg.Server.LogLevel); err != nil {
 		return err
 	}
+	// OAuth discovery, registration and token requests also trust these
+	// login hosts, each for the MCP server it is listed under (netguard).
+	netguard.SetTrustedLoginHosts(cfg.Server.TrustedLoginHosts)
+	if len(cfg.Server.TrustedLoginHosts) > 0 {
+		log.Printf("oauth: trusted login hosts (mcp server=login host): %s", strconv.Quote(strings.Join(cfg.Server.TrustedLoginHosts, ", ")))
+	}
 	backendClient, err := backendclient.NewClient(cfg.Backend)
 	if err != nil {
 		return fmt.Errorf("backend config: %w", err)
@@ -400,6 +408,9 @@ func runServer(args []string, o options) error {
 				log.Printf("agent sync failed: %v", err)
 			}
 		}
+	}
+	if err := mcp.CheckConfiguredUpstreams(cfg); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	client := o.upstreamClient()
 	resolver := mcp.NewResolver(serverRepo, cfg).WithCredentials(store.NewRefreshingOAuthCredentialStore(oauthRepo, client))

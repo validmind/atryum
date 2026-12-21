@@ -1171,10 +1171,7 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 		return InvokeResult{}, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return InvokeResult{}, err
@@ -1236,10 +1233,7 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		return nil, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -1438,7 +1432,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		c.debugf("connection test stdio validation server=%s err=%q action=%q", upstream.Name, message, action)
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
-	if strings.Contains(strings.ToLower(upstream.Name), "shortcut") && !hasCredentialEnv(upstream.Env) {
+	if strings.Contains(strings.ToLower(upstream.Name), "shortcut") && !hasCredentialEnv(upstream.Env) && !hasPassthroughCredential(upstream.Env) {
 		message := "missing credential environment variable"
 		action := "add the required API token env var"
 		c.debugf("connection test stdio validation server=%s err=%q action=%q env_keys=%s", upstream.Name, message, action, strings.Join(debugMapKeys(upstream.Env), ","))
@@ -1446,10 +1440,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 	}
 	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(upstream.Args, " "), strings.Join(debugMapKeys(upstream.Env), ","))
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		message := err.Error()
@@ -1717,6 +1708,21 @@ func applyAuthHeaders(req *http.Request, upstream Upstream) {
 		}
 		req.Header.Set(name, value)
 	}
+}
+
+// hasPassthroughCredential reports whether the passthrough list names a
+// credential-looking variable the host has set, so a token the server gets
+// from the host counts like one set in its env.
+func hasPassthroughCredential(env map[string]string) bool {
+	for _, name := range stdioPassthroughNames(env) {
+		if !stdioSecretLookingName(name) || stdioRefusedPassthrough(name) {
+			continue
+		}
+		if v, ok := os.LookupEnv(name); ok && v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCredentialEnv(env map[string]string) bool {
