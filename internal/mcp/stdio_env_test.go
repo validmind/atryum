@@ -228,3 +228,27 @@ func TestStdioEnvConfiguredWinsAcrossCaseWhenFolding(t *testing.T) {
 		t.Fatalf("env = %v, want both distinct names", env)
 	}
 }
+
+// The reserved key is a setting, not a variable, so any spelling of it is
+// read as the passthrough list, checked on save, and kept out of the child.
+func TestStdioPassthroughKeyAnyCase(t *testing.T) {
+	lookup := func(k string) (string, bool) {
+		if k == "MY_VAR" {
+			return "host", true
+		}
+		return "", false
+	}
+	for _, foldCase := range []bool{false, true} {
+		env, _ := stdioEnvFrom(lookup, map[string]string{"Atryum_Passthrough_Env": "MY_VAR"}, foldCase)
+		got := strings.Join(env, ",")
+		if !strings.Contains(got, "MY_VAR=host") {
+			t.Fatalf("foldCase=%v: env = %v, want MY_VAR passed through", foldCase, env)
+		}
+		if strings.Contains(strings.ToUpper(got), strings.ToUpper(StdioPassthroughEnvKey)) {
+			t.Fatalf("foldCase=%v: env = %v, want the reserved key kept out of the child", foldCase, env)
+		}
+	}
+	if err := CheckStdioPassthrough("srv", map[string]string{"atryum_passthrough_env": "ATRYUM_OPERATOR_TOKEN"}); err == nil {
+		t.Fatal("CheckStdioPassthrough accepted a refused name under a lower-case key")
+	}
+}

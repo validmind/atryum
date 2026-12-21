@@ -44,11 +44,30 @@ func stdioRefusedPassthrough(name string) bool {
 	return strings.HasPrefix(upper, "ATRYUM_") || strings.HasPrefix(upper, "VM_")
 }
 
-// stdioPassthroughNames splits a server's passthrough list.
+// isStdioPassthroughKey reports whether a configured key is the reserved
+// passthrough setting. Any spelling counts, so a mixed-case key is neither
+// ignored nor handed to the child as a variable.
+func isStdioPassthroughKey(k string) bool {
+	return strings.EqualFold(k, StdioPassthroughEnvKey)
+}
+
+// stdioPassthroughNames splits a server's passthrough list, joining the lists
+// of every spelling of the reserved key so each name is checked.
 func stdioPassthroughNames(configured map[string]string) []string {
-	return strings.FieldsFunc(configured[StdioPassthroughEnvKey], func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-	})
+	keys := make([]string, 0, 1)
+	for k := range configured {
+		if isStdioPassthroughKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var names []string
+	for _, k := range keys {
+		names = append(names, strings.FieldsFunc(configured[k], func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		})...)
+	}
+	return names
 }
 
 // stdioSecretLookingName reports whether a passthrough name looks like it
@@ -146,7 +165,7 @@ func stdioEnvFrom(lookup func(string) (string, bool), configured map[string]stri
 	}
 	configuredKeys := make([]string, 0, len(configured))
 	for k := range configured {
-		if canon(k) == canon(StdioPassthroughEnvKey) {
+		if isStdioPassthroughKey(k) {
 			continue
 		}
 		configuredKeys = append(configuredKeys, k)

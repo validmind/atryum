@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials among them (`PATH`, `HOME`, `USER`, `TMPDIR`, the locale, CA
   certificate and XDG directory variables, and their Windows equivalents),
   plus the server's own `env`. To pass other host variables to one server, name
-  them in `ATRYUM_PASSTHROUGH_ENV` in that server's `env`; Atryum's own
+  them in `ATRYUM_PASSTHROUGH_ENV` (any case) in that server's `env`; Atryum's own
   settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
   refused: saving such a server returns 400 naming them, and such an
   `[[upstreams]]` entry stops startup. Passthrough names that look like
