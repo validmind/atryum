@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/validmind/atryum/internal/config"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/version"
 	"github.com/validmind/atryum/pkg/tenant"
 )
@@ -377,7 +378,7 @@ func (r *Resolver) credential(ctx context.Context, upstream Upstream) (Upstream,
 
 func NewHTTPClient() *Client {
 	debug := strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "1") || strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "true")
-	return &Client{httpClient: &http.Client{}, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
+	return &Client{httpClient: &http.Client{CheckRedirect: netguard.SameHostRedirects}, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
 }
 
 func (r *Resolver) Resolve(name string) (Upstream, error) {
@@ -580,10 +581,10 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
-	resp, err := c.oauthHTTPClient().Do(req)
+	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token exchange transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
@@ -615,10 +616,10 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
-	resp, err := c.oauthHTTPClient().Do(req)
+	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token refresh transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
@@ -633,42 +634,53 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 // hang the OAuth callback and leave the connect session pending forever.
 const oauthTokenRequestTimeout = 30 * time.Second
 
-func (c *Client) oauthHTTPClient() *http.Client {
-	base := c.httpClient
-	if base == nil {
-		base = &http.Client{}
+// oauthHTTPClient returns the client for token exchange and refresh. The
+// token URL is usually taken from the server's metadata, so the request
+// may only reach the registered upstream's host or a public address, and
+// redirects aren't followed (netguard).
+func (c *Client) oauthHTTPClient(upstream Upstream) *http.Client {
+	return netguard.Client(netguard.HostOf(upstream.BaseURL), oauthTokenRequestTimeout)
+}
+
+var oauthErrorCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// OAuthErrorCode returns the OAuth "error" code from a JSON error reply when
+// it is a well-formed code (lowercase letters and underscores, at most 64),
+// else "". It is the only part of a remote OAuth reply that errors shown to
+// the admin may carry: anything more would let an upstream that points
+// Atryum at an internal URL read that URL's answer back.
+func OAuthErrorCode(body []byte) string {
+	var payload struct {
+		Error string `json:"error"`
 	}
-	return &http.Client{Transport: base.Transport, CheckRedirect: base.CheckRedirect, Jar: base.Jar, Timeout: oauthTokenRequestTimeout}
+	if json.Unmarshal(body, &payload) != nil || !oauthErrorCodePattern.MatchString(payload.Error) {
+		return ""
+	}
+	return payload.Error
 }
 
 func parseOAuthTokenResponse(statusCode int, bodyBytes []byte, operation string) (OAuthToken, error) {
 	var payload struct {
-		AccessToken      string `json:"access_token"`
-		RefreshToken     string `json:"refresh_token"`
-		TokenType        string `json:"token_type"`
-		Scope            string `json:"scope"`
-		ExpiresIn        int    `json:"expires_in"`
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		Scope        string `json:"scope"`
+		ExpiresIn    int    `json:"expires_in"`
+		Error        string `json:"error"`
 	}
 	_ = json.Unmarshal(bodyBytes, &payload)
 	if statusCode >= http.StatusBadRequest || payload.Error != "" || payload.AccessToken == "" {
-		// Surface as much of the AS response as we can; the bare status is
-		// useless for diagnosing why an OAuth token request failed.
-		snippet := strings.TrimSpace(string(bodyBytes))
-		if len(snippet) > 400 {
-			snippet = snippet[:400] + "…"
+		// The token URL may be an internal address on the registered host,
+		// so the reply is not echoed back to the admin: only the status and
+		// a well-formed OAuth error code (RFC 6749 §5.2). The full reply is in
+		// the debug log (ATRYUM_MCP_DEBUG).
+		if code := OAuthErrorCode(bodyBytes); code != "" {
+			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, code)
 		}
-		switch {
-		case payload.Error != "" && payload.ErrorDescription != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s — %s", operation, statusCode, payload.Error, payload.ErrorDescription)
-		case payload.Error != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, payload.Error)
-		case snippet != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, snippet)
-		default:
+		if len(bytes.TrimSpace(bodyBytes)) == 0 {
 			return OAuthToken{}, fmt.Errorf("%s failed with status %d (empty body)", operation, statusCode)
 		}
+		return OAuthToken{}, fmt.Errorf("%s failed (status %d) without a usable access token or OAuth error code", operation, statusCode)
 	}
 	var expiresAt *time.Time
 	if payload.ExpiresIn > 0 {
@@ -814,9 +826,13 @@ func (c *Client) forwardEnvelopeHTTP(ctx context.Context, upstream Upstream, env
 
 func (c *Client) doHTTPEnvelopeRaw(ctx context.Context, upstream Upstream, body []byte, protocolVersion, sessionID string) (*http.Response, error) {
 	endpoint := strings.TrimRight(upstream.BaseURL, "/")
-	client := c.httpClient
+	// Redirects are followed only within the upstream's own host: one to
+	// another host would carry the call, and any custom auth headers, to a
+	// host the admin never registered.
+	client := *c.httpClient
+	client.CheckRedirect = netguard.SameHostRedirects
 	if upstream.Timeout > 0 {
-		client = &http.Client{Timeout: upstream.Timeout}
+		client.Timeout = upstream.Timeout
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {

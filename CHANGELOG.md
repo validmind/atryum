@@ -24,6 +24,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Rules on a tool or server name now hold against other spellings of that
+  name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
+  `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
+  the call reaching a later, looser rule. Names are compared after Unicode
+  compatibility normalization (NFKC), dropping invisible characters, and lower
+  case followed by full case folding, the same cleaning `args.*` conditions
+  get. A respelled name never makes a decision looser. In `pkg/policy`,
+  `Evaluate` tries the cleaned names in its cleaned passes and keeps the
+  stricter answer; there allow rules match only the name as sent, and a
+  notify rule matches a respelled name unless a stricter rule after it decides
+  the call, so a respelled call is still notified. In Atryum's approval rules,
+  `auto_deny` and `human_approval` rules match a respelled name, a
+  `human_approval` rule only when what would decide without it doesn't deny:
+  the next exactly matching rule, or, with none, the `always_deny` policy. An
+  `ai_evaluation` rule reached only by a respelled name sends the call to a
+  person instead of the model, under the same condition, and `auto_approve`
+  rules match only the name as sent. The upstream still receives, and the
+  invocation record still shows, the name as the agent sent it. New
+  `policy.Name` gives embedders the same cleaning for rules of their own.
+- The cleaning `args.*` conditions get now also folds case fully (`ß` and `ẞ`
+  are `ss`, `ς` is `σ`) and drops Unicode's other default-ignorable
+  characters: variation selectors and characters such as U+034F and U+3164.
+  Like the rest of the cleaning, it can only make a decision stricter.
+  `policy.Clean`, which trims judge explanations, drops those characters too.
+- OAuth discovery for an HTTP upstream no longer reaches internal addresses
+  that the upstream chose. An upstream could list an internal URL as its
+  authorization server, protected-resource metadata, registration endpoint
+  or token endpoint, and Atryum fetched it when the server was saved and on
+  **Connect** (blind SSRF). Now the registered upstream's host (by name, any
+  port) is trusted whatever it resolves to; any other host must resolve to a
+  public address. Loopback, private, link-local, unique-local, shared
+  (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
+  refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
+  and the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`) is refused
+  always, even as the upstream's own host. The address is checked when the
+  connection is made, so DNS rebinding can't get around it. Discovery,
+  client registration and token exchange and refresh don't follow redirects,
+  and connect directly rather than through an HTTP proxy. Calls to the
+  upstream follow redirects only within its own host, and never from
+  `https` to `http`. **Connect** names the
+  refused host in its error. An authorization server on another internal
+  host than the upstream's is now refused, including a token URL set by hand.
+- Errors from OAuth client registration and token exchange or refresh no
+  longer carry the remote server's reply. A registration or token endpoint on
+  an internal address of the registered host could otherwise be read back
+  through the **Connect** error (up to 400 bytes). Errors now show the HTTP
+  status and, when the reply is OAuth JSON, its `error` code (such as
+  `invalid_grant`); `error_description` and other text are left out. When
+  the endpoint can't be reached or answers with something that isn't HTTP,
+  the error says only that it couldn't reach the registration or token
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
@@ -43,6 +94,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kind first recorded for the event; a call whose kind record is missing
   (its kind write failed after the call was submitted) has nothing to compare
   and is handled as before.
+- Deleting an agent that has Claude Managed Agents connected is admin-only
+  too, since it disconnects them. Where an embedding program's authorizer
+  lets members delete agents, a member's `DELETE /api/v1/agents/{id}` on such
+  an agent gets the same 403, before anything is changed. Agents with none
+  connected are unchanged.
+- A Claude Managed Agent's binding now decides which Atryum agent its calls
+  belong to, ahead of any agent's aliases (`agent_ids`). Before, an alias on
+  a bound Claude agent ID won, and the API's conflict checks, which run before
+  the write, could let a member add such an alias while an admin's connect
+  was in progress. The startup warning for an identity that is one agent's
+  alias and another's binding now says the calls go to the bound agent.
 
 ### Fixed
 

@@ -259,7 +259,7 @@ func (s *Service) evaluatePlanRules(ctx context.Context, plan Plan, chatContext 
 		if server == "" {
 			server = plan.Source
 		}
-		matched := matchRules(rules, server, action.Tool, agentRec.ID)
+		matched := matchRules(rules, server, action.Tool, agentRec.ID, nil) // no match: a person decides
 		if len(matched) == 0 {
 			if pendingApproval == nil {
 				pendingApproval = newApproval("human_required", "plan includes an action with no matching invocation rule", nil)
@@ -955,7 +955,7 @@ func (s *Service) matchPlanExecutionRule(ctx context.Context, agentRec AgentReco
 		slog.Warn("could not evaluate invocation rules before plan adherence", "server", server, "tool", tool, "error", err)
 		return ApprovalRule{}, false
 	}
-	for _, rule := range matchRules(rules, server, tool, agentRec.ID) {
+	for _, rule := range matchRules(rules, server, tool, agentRec.ID, nil) { // no match: not denied here
 		return rule, rule.Action == RuleActionAutoDeny
 	}
 	return ApprovalRule{}, false

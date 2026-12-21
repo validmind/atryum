@@ -33,7 +33,7 @@ Before connecting Atryum to Claude Managed Agents, make sure you have:
 - [x] At least one tool on the Agent definition configured with the `always_ask` permission. Tools set to `always_allow` run immediately in the hosted agent; Atryum can record those calls after the fact, but it cannot stop them before execution.
 - [x] Atryum running with a writable database. ([Quickstart](../1_quickstart.md))
 - [x] An Atryum agent record to link to the Claude Managed Agent. ([Connect agents](2_connect-agents.md#tag-invocations-to-agent-records))
-- [x] The admin role in Atryum. Only an admin can link a Claude Managed Agent to an Atryum agent, unlink it, or change which ones are linked.
+- [x] The admin role in Atryum. Only an admin can link a Claude Managed Agent to an Atryum agent, unlink it, change which ones are linked, or delete an Atryum agent that has one linked.
 
 ## Enable Claude Managed Agents in Atryum
 
