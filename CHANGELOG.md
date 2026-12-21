@@ -44,6 +44,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A stdio MCP server no longer gets Atryum's whole environment (pentest
+  finding GEM-ATR-06). Before, every stdio server process inherited Atryum's
+  environment, including the operator token, backend and Anthropic keys and
+  the database URL. Now it gets only a short list of host variables with no
+  credentials among them (`PATH`, `HOME`, `USER`, `TMPDIR`, the locale, CA
+  certificate and XDG directory variables, and their Windows equivalents),
+  plus the server's own `env`. To pass other host variables to one server, name
+  them in `ATRYUM_PASSTHROUGH_ENV` (any case) in that server's `env`; Atryum's own
+  settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
+  refused: saving such a server returns 400 naming them, and such an
+  `[[upstreams]]` entry stops startup. Passthrough names that look like
+  credentials (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*`, `AWS_*`, ...) are
+  allowed but logged as a warning, by name only.
+  **Upgrading:** a stdio server that read a value, such as an API key, from a
+  variable set for Atryum now fails to start or authenticate. Set the value in
+  the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
+  test the server. List names in full, separated by commas or spaces: a list
+  holding a wildcard, or a name with anything but letters, digits and
+  underscores (or starting with a digit), is refused.
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each
