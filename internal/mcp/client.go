@@ -599,7 +599,7 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
+	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token exchange transport error server=%s err=%v", upstream.Name, err)
@@ -607,7 +607,7 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token exchange response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	c.debugf("oauth token exchange response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token exchange")
 }
 
@@ -634,7 +634,7 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
+	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token refresh transport error server=%s err=%v", upstream.Name, err)
@@ -642,7 +642,7 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token refresh response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	c.debugf("oauth token refresh response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token refresh")
 }
 
@@ -1061,7 +1061,7 @@ func (c *Client) initializeHTTPSessionCandidates(ctx context.Context, upstream U
 }
 
 func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, protocolVersion string) (bool, error) {
-	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, upstream.BaseURL, protocolVersion, debugAuthSummary(upstream))
+	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, redactURLForLog(upstream.BaseURL), protocolVersion, debugAuthSummary(upstream))
 	initBody, err := json.Marshal(Envelope{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage([]byte("1")),
@@ -1396,7 +1396,7 @@ func (c *Client) testHTTP(ctx context.Context, upstream Upstream) ConnectionTest
 	if strings.TrimSpace(upstream.OAuthAuthorizeURL) != "" && strings.TrimSpace(upstream.AuthToken) == "" {
 		message := "oauth connection required"
 		action := "connect this server"
-		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, upstream.OAuthAuthorizeURL, upstream.OAuthTokenURL)
+		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, redactURLForLog(upstream.OAuthAuthorizeURL), redactURLForLog(upstream.OAuthTokenURL))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, ReauthNeeded: false, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
 	if err := c.ensureHTTPSession(ctx, upstream); err != nil {
@@ -1428,7 +1428,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		c.debugf("connection test stdio validation server=%s err=%q action=%q env_keys=%s", upstream.Name, message, action, strings.Join(debugMapKeys(upstream.Env), ","))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
-	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(upstream.Args, " "), strings.Join(debugMapKeys(upstream.Env), ","))
+	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(redactArgsForLog(upstream.Args), " "), strings.Join(debugMapKeys(upstream.Env), ","))
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
 	cmd.Env = os.Environ()
 	for k, v := range upstream.Env {
@@ -1812,7 +1812,9 @@ func (c *Client) debugf(format string, args ...any) {
 	if !c.debug {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	// Error text and upstream replies can carry a credential back; mask
+	// it in the whole line.
+	log.Print("[mcp] " + RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
 
 func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionTestResult, started time.Time) {
@@ -1822,9 +1824,9 @@ func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionT
 func debugTarget(upstream Upstream) string {
 	switch upstream.Mode {
 	case UpstreamModeHTTP:
-		return upstream.BaseURL
+		return redactURLForLog(upstream.BaseURL)
 	case UpstreamModeStdio:
-		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, upstream.Args...), " "))
+		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, redactArgsForLog(upstream.Args)...), " "))
 	default:
 		return ""
 	}
@@ -1870,8 +1872,10 @@ func debugStringPtr(value *string) string {
 	return *value
 }
 
+// truncateForLog shortens upstream text for a debug line and masks any
+// credential in it (RedactSecretsForLog).
 func truncateForLog(b []byte, max int) string {
-	s := strings.TrimSpace(string(b))
+	s := RedactSecretsForLog(strings.TrimSpace(string(b)))
 	if len(s) <= max {
 		return s
 	}

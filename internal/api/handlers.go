@@ -5801,5 +5801,5 @@ func (h *Handler) debugf(format string, args ...any) {
 	if !h.debug {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	log.Print("[mcp] " + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
