@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1182,8 +1183,9 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	if err != nil {
 		return InvokeResult{}, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return InvokeResult{}, err
 	}
@@ -1201,7 +1203,7 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	if _, err := readRPC(reader, initID); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return InvokeResult{}, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
@@ -1212,9 +1214,9 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	resp, err := readRPC(reader, callID)
+	resp, err := readStdioRPC(cmd, reader, callID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return InvokeResult{}, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return InvokeResult{}, err
@@ -1246,8 +1248,9 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 	if err != nil {
 		return nil, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -1264,7 +1267,7 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 	}); err != nil {
 		return nil, err
 	}
-	if _, err := readRPC(reader, initID); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return nil, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
@@ -1272,9 +1275,9 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 	if err := writeRPC(stdin, listID, "tools/list", map[string]any{}); err != nil {
 		return nil, err
 	}
-	resp, err := readRPC(reader, listID)
+	resp, err := readStdioRPC(cmd, reader, listID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return nil, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return nil, err
@@ -1457,8 +1460,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
@@ -1477,9 +1481,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	if _, err := readRPC(reader, initID); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		message := err.Error()
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			message = strings.TrimSpace(stderr.String())
 		}
 		action := classifyActionRequired(message)
@@ -1491,7 +1495,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 
 func extractSSEJSONRPCResponse(r io.Reader, expectedID json.RawMessage) ([]byte, error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
+	// A line holds a whole result plus its "data: " prefix.
+	scanner.Buffer(make([]byte, 1024*1024), int(bodycap.Result)+64)
 	var dataLines []string
 	flush := func() ([]byte, bool) {
 		if len(dataLines) == 0 {
@@ -1768,6 +1773,48 @@ func readRPC(reader *bufio.Reader, wantID int64) (rpcResponse, error) {
 		}
 		return resp, nil
 	}
+}
+
+// lockedBuffer collects a stdio server's stderr. os/exec copies into it from
+// its own goroutine until Wait, while an error path reads it before Wait.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// stdioWaitDelay bounds how long Wait waits for a stdio server's output pipes
+// once the server has exited or been killed: a grandchild it started can hold
+// them open long after.
+const stdioWaitDelay = 2 * time.Second
+
+// readStdioRPC is readRPC for a running stdio server. When the read fails, for
+// an oversized reply above all, the server is killed: it may be blocked
+// writing the rest of that reply into a pipe nobody reads, and would otherwise
+// hold the call until its timeout.
+func readStdioRPC(cmd *exec.Cmd, reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	resp, err := readRPC(reader, wantID)
+	if err != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	return resp, err
 }
 
 // readLine reads one newline-terminated line of at most max bytes.
