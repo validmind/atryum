@@ -85,6 +85,10 @@ func CheckRowSecurityBinds(ctx context.Context, db *sql.DB) error {
 // RequireTenant is on.
 var ErrNoTenant = errors.New("store: the context names no tenant")
 
+// ErrTenantMismatch is returned for a statement whose context names a tenant
+// other than the one its transaction started for.
+var ErrTenantMismatch = errors.New("store: tenant mismatch")
+
 func (c *tenantConn) use(ctx context.Context) error {
 	id, ok := tenant.Lookup(ctx)
 	if !ok {
@@ -97,7 +101,7 @@ func (c *tenantConn) use(ctx context.Context) error {
 		return nil
 	}
 	if c.inTx {
-		return fmt.Errorf("store: a transaction for tenant %q can't run a statement for tenant %q", c.tenant, id)
+		return fmt.Errorf("%w: a transaction for tenant %q can't run a statement for tenant %q", ErrTenantMismatch, c.tenant, id)
 	}
 	if _, err := c.pgxConn.Conn().Exec(ctx, "SELECT set_config('app.tenant_id', $1, false)", id); err != nil {
 		return fmt.Errorf("store: set tenant: %w", err)

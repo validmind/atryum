@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -24,14 +27,15 @@ const (
 
 // isStoreError reports whether err came from the database rather than from
 // a check the caller can act on: database/sql's own errors (all "sql: ..."),
-// a driver error from SQLite or PostgreSQL, or a store guard such as a
-// missing tenant.
+// a driver error from SQLite or PostgreSQL (including a dropped or timed-out
+// connection, whose text names internal addresses), or a store guard such as
+// a missing or mismatched tenant.
 func isStoreError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone) ||
-		errors.Is(err, driver.ErrBadConn) || errors.Is(err, store.ErrNoTenant) {
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, store.ErrNoTenant) || errors.Is(err, store.ErrTenantMismatch) {
 		return true
 	}
 	var pgErr *pgconn.PgError
@@ -40,9 +44,28 @@ func isStoreError(err error) bool {
 	if errors.As(err, &pgErr) || errors.As(err, &pgConnectErr) || errors.As(err, &liteErr) {
 		return true
 	}
+	if isConnectionError(err) {
+		return true
+	}
 	// Scan, conversion and driver-registration errors from database/sql are
 	// plain errors with this prefix.
 	return strings.HasPrefix(err.Error(), "sql: ") || strings.Contains(err.Error(), ": sql: ")
+}
+
+// isConnectionError reports a network failure, timeout or cancellation on
+// the way to the database, as pgx returns them ("failed to receive message:
+// read tcp ...", "conn closed", "timeout: context deadline exceeded"). An
+// HTTP client error (*url.Error) is a call to an upstream MCP server, not the
+// store, so it is left for the caller to see as before.
+func isConnectionError(err error) bool {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || pgconn.Timeout(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(err.Error(), "conn closed")
 }
 
 // publicStoreError maps a store error to the status and message a caller
