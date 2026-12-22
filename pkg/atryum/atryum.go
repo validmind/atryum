@@ -574,6 +574,7 @@ func runServer(args []string, o options) error {
 				return err
 			}
 			handler.RequireOperatorToken(token)
+			handler.SetPublicBaseURL(cfg.Server.PublicBaseURL)
 			logOperatorTokenNotice(cfg.Server, token, source, path)
 		}
 	}

@@ -44,6 +44,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Agent-facing and unauthenticated endpoints no longer return raw database
+  errors (such as `sql: no rows in result set`). An unknown record now
+  answers 404 `not found` and any other store failure 500 `internal error`,
+  with the detail written to Atryum's log instead. This covers the external
+  plan endpoints (`/api/v1/external/plans/...`, where a path such as
+  `{id}/events` is answered like an unknown plan), the external invocation
+  and session endpoints, `/api/v1/invocations`, `/api/v1/agent/rules`, the
+  `/agent_ids`, `/invocations/` and `/models/` machine-key endpoints, and the
+  JSON-RPC errors of MCP `tools/list`, `tools/call` and the Atryum plan and
+  rules tools. Validation messages (a missing goal or tool name) still
+  reach the caller as before. The upstream OAuth callback
+  (`/api/v1/mcp/oauth/callback`) shows a generic page on failure (404 for an
+  unknown or expired sign-in, 500 for a store failure, 400 otherwise); the
+  console still shows why a connect failed on the server.
+- The operator sign-in cookie is `Secure` whenever the browser reaches
+  Atryum over HTTPS: a TLS connection, a proxy's `X-Forwarded-Proto: https`
+  (now also its first entry when a chain of proxies sends a list), or an
+  `https://` `[server] public_base_url`. The last covers a proxy that
+  terminates TLS and forwards plain HTTP without `X-Forwarded-Proto`, which
+  left the cookie without `Secure` before. It stays `HttpOnly` and
+  `SameSite=Strict`. With plain HTTP and no `https://` `public_base_url`
+  (local development on `http://localhost`) the cookie is not `Secure`, as
+  before. If you set an `https://` `public_base_url` but sign in over plain
+  HTTP on another host name, the browser drops the cookie: sign in through
+  the public URL.
+
 - Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
   token exchange and refresh used to log the token endpoint's raw reply,
   access and refresh tokens included; they now log the status, reply size,
