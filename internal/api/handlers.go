@@ -2759,7 +2759,7 @@ func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id st
 		}
 		inv, err := h.svc.Get(r.Context(), id)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeDecisionError(w, id, err)
 			return
 		}
 		if inv.MatchedRuleID != nil {
@@ -2795,14 +2795,28 @@ func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id st
 		return nil
 	})
 	if ruleErr != nil {
-		writeError(w, http.StatusInternalServerError, ruleErr.Error())
+		log.Printf("review decision on %s: save rule: %v", id, ruleErr)
+		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecisionError(w, id, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// writeDecisionError answers a failed review decision: a call that is not
+// pending any more or does not exist is the caller's 400, as before; anything
+// else (a store or transaction failure, such as a Postgres serialization
+// failure) is the server's 500, logged and without the store's text.
+func writeDecisionError(w http.ResponseWriter, id string, err error) {
+	if errors.Is(err, invocation.ErrNotPending) || errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("review decision on %s: %v", id, err)
+	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
 // SummarizeInvocationRequest is the JSON body accepted by
