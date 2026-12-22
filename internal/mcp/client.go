@@ -599,7 +599,7 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
+	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token exchange transport error server=%s err=%v", upstream.Name, err)
@@ -607,7 +607,7 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token exchange response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	c.debugf("oauth token exchange response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token exchange")
 }
 
@@ -634,7 +634,7 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
+	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
 	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token refresh transport error server=%s err=%v", upstream.Name, err)
@@ -642,7 +642,7 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token refresh response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	c.debugf("oauth token refresh response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token refresh")
 }
 
@@ -759,7 +759,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
 		if isMissingSessionRPCError(rpcResp.Error) {
-			c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			if c.debug {
+				c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			}
 			if retryErr := c.reinitializeRequiredHTTPSession(ctx, upstream, result.SessionID); retryErr != nil {
 				c.debugf("upstream http tools.call session retry init failed server=%s session=%q err=%v", upstream.Name, result.SessionID, retryErr)
 				return InvokeResult{}, retryErr
@@ -777,7 +779,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 		}
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
-		c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		if c.debug {
+			c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		}
 		return InvokeResult{StatusCode: result.StatusCode, Body: rpcResp.Error, Failed: true}, nil
 	}
 	bodyBytes := rpcResp.Result
@@ -1061,7 +1065,7 @@ func (c *Client) initializeHTTPSessionCandidates(ctx context.Context, upstream U
 }
 
 func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, protocolVersion string) (bool, error) {
-	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, upstream.BaseURL, protocolVersion, debugAuthSummary(upstream))
+	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, redactURLForLog(upstream.BaseURL), protocolVersion, debugAuthSummary(upstream))
 	initBody, err := json.Marshal(Envelope{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage([]byte("1")),
@@ -1082,7 +1086,9 @@ func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, p
 		c.debugf("connection test http transport error server=%s err=%v", upstream.Name, err)
 		return false, err
 	}
-	c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	if c.debug {
+		c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	}
 	if result.StatusCode >= http.StatusBadRequest {
 		c.clearSession(sessionKey(ctx, upstream))
 		return false, fmt.Errorf("upstream initialize using MCP %s failed: http %d: %s", protocolVersion, result.StatusCode, extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
@@ -1390,7 +1396,7 @@ func (c *Client) testHTTP(ctx context.Context, upstream Upstream) ConnectionTest
 	if strings.TrimSpace(upstream.OAuthAuthorizeURL) != "" && strings.TrimSpace(upstream.AuthToken) == "" {
 		message := "oauth connection required"
 		action := "connect this server"
-		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, upstream.OAuthAuthorizeURL, upstream.OAuthTokenURL)
+		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, redactURLForLog(upstream.OAuthAuthorizeURL), redactURLForLog(upstream.OAuthTokenURL))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, ReauthNeeded: false, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
 	if err := c.ensureHTTPSession(ctx, upstream); err != nil {
@@ -1422,7 +1428,7 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		c.debugf("connection test stdio validation server=%s err=%q action=%q env_keys=%s", upstream.Name, message, action, strings.Join(debugMapKeys(upstream.Env), ","))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
-	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(upstream.Args, " "), strings.Join(debugMapKeys(upstream.Env), ","))
+	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(redactArgsForLog(upstream.Args), " "), strings.Join(debugMapKeys(upstream.Env), ","))
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
 	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
@@ -1818,7 +1824,9 @@ func (c *Client) debugf(format string, args ...any) {
 	if !c.debug {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	// Error text and upstream replies can carry a credential back; mask
+	// it in the whole line.
+	log.Print("[mcp] " + RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
 
 func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionTestResult, started time.Time) {
@@ -1828,9 +1836,9 @@ func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionT
 func debugTarget(upstream Upstream) string {
 	switch upstream.Mode {
 	case UpstreamModeHTTP:
-		return upstream.BaseURL
+		return redactURLForLog(upstream.BaseURL)
 	case UpstreamModeStdio:
-		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, upstream.Args...), " "))
+		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, redactArgsForLog(upstream.Args)...), " "))
 	default:
 		return ""
 	}
@@ -1874,12 +1882,4 @@ func debugStringPtr(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-func truncateForLog(b []byte, max int) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
 }
