@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -149,5 +150,48 @@ func TestOperatorTokenSignInLinkSetsCookieAndDropsTokenFromURL(t *testing.T) {
 	}
 	if loc := wrong.Header().Get("Location"); strings.Contains(loc, "token") {
 		t.Fatalf("redirect kept the token: %q", loc)
+	}
+}
+
+// The operator cookie is Secure whenever the browser reaches Atryum over
+// HTTPS: TLS, a proxy's X-Forwarded-Proto, or an https public_base_url (a
+// proxy that terminates TLS and forwards plain HTTP without the header). Plain
+// HTTP with no https public_base_url (local dev) leaves it off, or the browser
+// would drop the cookie there.
+func TestOperatorCookieSecureOverHTTPS(t *testing.T) {
+	cases := []struct {
+		name          string
+		publicBaseURL string
+		mutate        func(*http.Request)
+		wantSecure    bool
+	}{
+		{"plain http, no public URL", "", func(*http.Request) {}, false},
+		{"plain http, http public URL", "http://localhost:8080", func(*http.Request) {}, false},
+		{"tls", "", func(r *http.Request) { r.TLS = &tls.ConnectionState{} }, true},
+		{"forwarded https", "", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") }, true},
+		{"forwarded https through two proxies", "", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https, http") }, true},
+		{"https public URL, plain http behind the proxy", "https://atryum.example.com", func(*http.Request) {}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(&stubService{}, stubServerService{}, nil, nil, nil, nil, nil, nil, nil, nil)
+			h.RequireOperatorToken(testOperatorToken)
+			h.SetPublicBaseURL(tc.publicBaseURL)
+			routes := h.Routes()
+			for _, req := range []*http.Request{
+				httptest.NewRequest(http.MethodPost, "/api/v1/auth/operator-token", strings.NewReader(`{"token":"`+testOperatorToken+`"}`)),
+				httptest.NewRequest(http.MethodGet, "/ui/?token="+testOperatorToken, nil),
+				httptest.NewRequest(http.MethodDelete, "/api/v1/auth/operator-token", nil),
+			} {
+				tc.mutate(req)
+				c := operatorCookie(t, serve(t, routes, req))
+				if c == nil {
+					t.Fatalf("%s %s set no operator cookie", req.Method, req.URL)
+				}
+				if c.Secure != tc.wantSecure || c.SameSite != http.SameSiteStrictMode || !c.HttpOnly {
+					t.Fatalf("%s %s cookie Secure=%t SameSite=%v HttpOnly=%t, want Secure=%t SameSite=Strict HttpOnly", req.Method, req.URL, c.Secure, c.SameSite, c.HttpOnly, tc.wantSecure)
+				}
+			}
+		})
 	}
 }

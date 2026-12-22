@@ -403,34 +403,43 @@ func OperatorTokenMatches(candidate, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(token)) == 1
 }
 
-// SetOperatorTokenCookie stores token in the operator cookie. Secure is set
-// when the request arrived over TLS (directly or per X-Forwarded-Proto).
-func SetOperatorTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
+// SetOperatorTokenCookie stores token in the operator cookie. secure sets
+// the Secure attribute; the caller passes true whenever the browser reaches
+// Atryum over HTTPS (see RequestIsHTTPS), so the cookie never rides a
+// cleartext connection.
+func SetOperatorTokenCookie(w http.ResponseWriter, token string, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     OperatorTokenCookie,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   requestIsHTTPS(r),
+		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
 }
 
 // ClearOperatorTokenCookie removes the operator cookie.
-func ClearOperatorTokenCookie(w http.ResponseWriter, r *http.Request) {
+func ClearOperatorTokenCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     OperatorTokenCookie,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   requestIsHTTPS(r),
+		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
 }
 
-func requestIsHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+// RequestIsHTTPS reports whether r arrived over TLS, directly or per the
+// X-Forwarded-Proto of the proxy in front ("https", or a list whose first
+// entry, the client-facing hop, is "https").
+func RequestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 // operatorTokenGuard admits a request that presents the machine key, the

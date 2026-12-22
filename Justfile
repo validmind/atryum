@@ -15,7 +15,17 @@ default:
     just --list
 
 # Start docker compose dev stack with atryum/ui/postgres/keycloak
+# (generates KEYCLOAK_ADMIN_PASSWORD into .env on first run and prints it once)
 up:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ -z "${KEYCLOAK_ADMIN_PASSWORD:-}" ] && ! grep -q '^KEYCLOAK_ADMIN_PASSWORD=.' .env 2>/dev/null; then
+		pw="$(openssl rand -hex 16)"
+		if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then echo >> .env; fi
+		printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$pw" >> .env
+		echo "Generated a Keycloak admin password (user: admin), saved in .env:"
+		echo "  $pw"
+	fi
 	docker compose --profile dev up -d --wait --build
 	just logs
 

@@ -2068,6 +2068,11 @@ var ErrInvalidTransition = errors.New("invalid execution status transition")
 // identity on the request does not match the agent the invocation belongs to.
 var ErrNotOwner = errors.New("invocation belongs to a different agent")
 
+// ErrNotExternal is returned by RecordExecution for an invocation Atryum
+// proxies itself (Invoke): only an external Submit takes a caller-reported
+// outcome, since a proxied call's result is the upstream's own reply.
+var ErrNotExternal = errors.New("invocation is not an external submit; its outcome cannot be reported")
+
 // requireStatus rejects an execution-status transition unless the invocation
 // is currently in one of the allowed states.
 func requireStatus(inv Invocation, target string, allowed ...Status) error {
@@ -2113,7 +2118,9 @@ func checkOwnership(ctx context.Context, inv Invocation) error {
 // has been approved (or, for cancelled, while it is still awaiting approval —
 // abandoning a pending call is always safe). Reporting the same terminal
 // status twice is an idempotent no-op so executors can retry safely; the
-// first recorded outcome wins and is never overwritten.
+// first recorded outcome wins and is never overwritten, even by a report
+// racing it (the loser gets ErrInvalidTransition). Only invocations made by
+// Submit accept reports: an Invoke the gateway proxied gets ErrNotExternal.
 func (s *Service) RecordExecution(ctx context.Context, invocationID string, update ExternalExecutionUpdate) (InvocationResponse, error) {
 	inv, err := s.invocations.Get(ctx, invocationID)
 	if err != nil {
@@ -2126,14 +2133,25 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 	if err := checkOwnership(ctx, inv); err != nil {
 		return InvocationResponse{}, err
 	}
+	// Only an external Submit (no upstream) takes a caller-reported outcome.
+	// A proxied Invoke's outcome is the upstream's reply, which Atryum
+	// records itself; a report from outside would forge it.
+	if inv.Upstream != "" {
+		return InvocationResponse{}, fmt.Errorf("invocation %s: %w", inv.InvocationID, ErrNotExternal)
+	}
 	now := time.Now().UTC()
+	// Every write below is a compare-and-set from the status read here, so a
+	// report that lost a race to another (or to a human decision) changes
+	// nothing and gets ErrInvalidTransition: a terminal record is never
+	// overwritten, and executing is never written over a finished call.
+	from := inv.Status
 	switch update.ExecutionStatus {
 	case "running":
 		if err := requireStatus(inv, "running", StatusApproved, StatusExecuting); err != nil {
 			return InvocationResponse{}, err
 		}
 		inv.Status = StatusExecuting
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.executing", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.executing", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 	case "completed":
@@ -2148,7 +2166,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		if len(update.Result) > 0 {
 			inv.Response = []byte(update.Result)
 		}
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.succeeded", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(nullableRaw(inv.Response)), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.succeeded", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(nullableRaw(inv.Response)), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 		s.completePlanAfterSuccessfulFinalAction(ctx, inv)
@@ -2168,7 +2186,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		} else {
 			inv.Error = mustJSON(map[string]any{"message": "tool execution failed"})
 		}
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.failed", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.failed", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 	case "cancelled":
@@ -2180,7 +2198,6 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		if err := requireStatus(inv, "cancelled", StatusApproved, StatusExecuting, StatusPendingApproval); err != nil {
 			return InvocationResponse{}, err
 		}
-		from := inv.Status
 		inv.Status = StatusCancelled
 		inv.CompletedAt = &now
 		if len(update.Error) > 0 {
@@ -2192,8 +2209,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 			}
 			inv.Error = mustJSON(map[string]any{"content": []map[string]any{{"type": "text", "text": msg}}, "isError": true})
 		}
-		// From the status read, so a decision landing in between is not
-		// overwritten (and leaving pending_approval wakes its waiters).
+		// Leaving pending_approval through updateFrom also wakes its waiters.
 		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.cancelled", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
