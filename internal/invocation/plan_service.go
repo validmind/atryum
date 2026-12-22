@@ -374,18 +374,18 @@ func (s *Service) finalizePlanAfterCharterReview(ctx context.Context, plan Plan,
 	// A deterministic invocation-rule denial is absolute. In particular, an
 	// LLM "revise" verdict must not soften an auto_deny into needs_revision.
 	if ruleStatus == PlanStatusDenied {
-		return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback)
+		return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback, "")
 	}
 	switch charterResult.Status {
 	case PlanStatusDenied, PlanStatusNeedsRevision:
-		return s.finalizePlanDecision(ctx, plan, charterResult.Status, charterResult.Approval, charterResult.Feedback)
+		return s.finalizePlanDecision(ctx, plan, charterResult.Status, charterResult.Approval, charterResult.Feedback, "")
 	case PlanStatusPendingApproval:
 		if ruleStatus == PlanStatusNeedsRevision {
-			return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback)
+			return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback, "")
 		}
-		return s.finalizePlanDecision(ctx, plan, PlanStatusPendingApproval, charterResult.Approval, charterResult.Feedback)
+		return s.finalizePlanDecision(ctx, plan, PlanStatusPendingApproval, charterResult.Approval, charterResult.Feedback, "")
 	default: // approved charter review preserves the invocation-rule outcome
-		return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback)
+		return s.finalizePlanDecision(ctx, plan, ruleStatus, ruleApproval, ruleFeedback, "")
 	}
 }
 
@@ -455,7 +455,7 @@ type planAIEvaluationResult struct {
 
 // finalizePlanDecision persists a plan's evaluated status and emits the
 // matching lifecycle event.
-func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status PlanStatus, approval *Approval, feedback string) (Plan, error) {
+func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status PlanStatus, approval *Approval, feedback string, actorID string) (Plan, error) {
 	now := time.Now().UTC()
 	plan.Status = status
 	plan.Approval = approval
@@ -480,6 +480,9 @@ func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status Pl
 	}
 	if feedback != "" {
 		payload["feedback"] = feedback
+	}
+	if actorID != "" {
+		payload["actor_id"] = actorID
 	}
 	if plan.MatchedRuleID != nil {
 		payload["matched_rule_id"] = *plan.MatchedRuleID
@@ -597,7 +600,7 @@ func (s *Service) ListPlanRevisions(ctx context.Context, id string) ([]Plan, err
 // ApprovePlan records a human approval. ttlSeconds of 0 uses the TTL the
 // agent requested at submission, but always reapplies the current deployment
 // bounds so lowering the configured ceiling also covers pending stored plans.
-func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int) (Plan, error) {
+func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
 		return Plan{}, fmt.Errorf("plan submission is not enabled")
 	}
@@ -613,12 +616,12 @@ func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int) (P
 		requestedTTL = ttlSeconds
 	}
 	plan.TTLSeconds = s.clampPlanTTL(requestedTTL)
-	approval := &Approval{Status: humanDecisionStatus(plan.Approval, true), Reason: stringPtr("human")}
-	return s.finalizePlanDecision(ctx, plan, PlanStatusApproved, approval, "")
+	approval := &Approval{Status: humanDecisionStatus(plan.Approval, true), Reason: stringPtr("human"), ActorID: stringPtrIfNotEmpty(actorID)}
+	return s.finalizePlanDecision(ctx, plan, PlanStatusApproved, approval, "", actorID)
 }
 
 // DenyPlan records a human denial with an optional message.
-func (s *Service) DenyPlan(ctx context.Context, id string, message string) (Plan, error) {
+func (s *Service) DenyPlan(ctx context.Context, id string, message string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
 		return Plan{}, fmt.Errorf("plan submission is not enabled")
 	}
@@ -633,13 +636,13 @@ func (s *Service) DenyPlan(ctx context.Context, id string, message string) (Plan
 	if message != "" {
 		reason = message
 	}
-	approval := &Approval{Status: humanDecisionStatus(plan.Approval, false), Reason: stringPtr(reason)}
-	return s.finalizePlanDecision(ctx, plan, PlanStatusDenied, approval, "")
+	approval := &Approval{Status: humanDecisionStatus(plan.Approval, false), Reason: stringPtr(reason), ActorID: stringPtrIfNotEmpty(actorID)}
+	return s.finalizePlanDecision(ctx, plan, PlanStatusDenied, approval, "", actorID)
 }
 
 // RequestPlanRevision returns the plan to the agent with reviewer feedback.
 // The agent is expected to submit a new plan with revision_of set.
-func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback string) (Plan, error) {
+func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
 		return Plan{}, fmt.Errorf("plan submission is not enabled")
 	}
@@ -653,12 +656,13 @@ func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback s
 	if plan.Status != PlanStatusPendingApproval {
 		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s)", id, plan.Status)
 	}
-	approval := &Approval{Status: "revise_requested", Reason: stringPtr("human")}
-	return s.finalizePlanDecision(ctx, plan, PlanStatusNeedsRevision, approval, feedback)
+	approval := &Approval{Status: "revise_requested", Reason: stringPtr("human"), ActorID: stringPtrIfNotEmpty(actorID)}
+	return s.finalizePlanDecision(ctx, plan, PlanStatusNeedsRevision, approval, feedback, actorID)
 }
 
-// ExpirePlan immediately revokes an approved plan's pass.
-func (s *Service) ExpirePlan(ctx context.Context, id string) (Plan, error) {
+// ExpirePlan immediately revokes an approved plan's pass. The plan keeps its
+// approval (and who gave it); actorID, who revoked it, goes on the event.
+func (s *Service) ExpirePlan(ctx context.Context, id string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
 		return Plan{}, fmt.Errorf("plan submission is not enabled")
 	}
@@ -671,7 +675,7 @@ func (s *Service) ExpirePlan(ctx context.Context, id string) (Plan, error) {
 	}
 	now := time.Now().UTC()
 	plan.ExpiresAt = &now
-	return s.finalizePlanDecision(ctx, plan, PlanStatusExpired, plan.Approval, plan.Feedback)
+	return s.finalizePlanDecision(ctx, plan, PlanStatusExpired, plan.Approval, plan.Feedback, actorID)
 }
 
 // CancelPlan lets the submitting agent withdraw a plan. Cancelling an
@@ -690,7 +694,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (Plan, error) {
 	default:
 		return Plan{}, fmt.Errorf("plan %s cannot be cancelled from status %s", id, plan.Status)
 	}
-	return s.finalizePlanDecision(ctx, plan, PlanStatusCancelled, plan.Approval, plan.Feedback)
+	return s.finalizePlanDecision(ctx, plan, PlanStatusCancelled, plan.Approval, plan.Feedback, "")
 }
 
 // PlanEvents lists a plan's lifecycle events.
