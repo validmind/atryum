@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/config"
 	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/version"
@@ -606,7 +608,10 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token exchange: the token endpoint's %w", err)
+	}
 	c.debugf("oauth token exchange response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token exchange")
 }
@@ -641,7 +646,10 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token refresh: the token endpoint's %w", err)
+	}
 	c.debugf("oauth token refresh response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token refresh")
 }
@@ -908,13 +916,15 @@ func (c *Client) doHTTPEnvelope(ctx context.Context, upstream Upstream, body []b
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if sessionExpired {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+		if err != nil {
+			return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
+		}
 		return ForwardResult{StatusCode: resp.StatusCode, Body: bodyBytes, ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionExpired: true, SessionID: sessionID}, nil
 	}
 	respBody := new(bytes.Buffer)
-	_, err = respBody.ReadFrom(resp.Body)
-	if err != nil {
-		return ForwardResult{}, err
+	if _, err = respBody.ReadFrom(bodycap.Reader(resp.Body, bodycap.Result)); err != nil {
+		return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
 	}
 	return ForwardResult{StatusCode: resp.StatusCode, Body: respBody.Bytes(), ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionID: sessionID}, nil
 }
@@ -1176,8 +1186,9 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	if err != nil {
 		return InvokeResult{}, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return InvokeResult{}, err
 	}
@@ -1187,26 +1198,28 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	}()
 
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return InvokeResult{}, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/call", map[string]any{
+	callID := c.nextRPCID()
+	if err := writeRPC(stdin, callID, "tools/call", map[string]any{
 		"name":      tool,
 		"arguments": input,
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readStdioRPC(cmd, reader, callID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return InvokeResult{}, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return InvokeResult{}, err
@@ -1235,8 +1248,9 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 	if err != nil {
 		return nil, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -1245,23 +1259,25 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return nil, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return nil, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/list", map[string]any{}); err != nil {
+	listID := c.nextRPCID()
+	if err := writeRPC(stdin, listID, "tools/list", map[string]any{}); err != nil {
 		return nil, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readStdioRPC(cmd, reader, listID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return nil, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return nil, err
@@ -1441,8 +1457,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
@@ -1452,7 +1469,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
@@ -1460,9 +1478,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		message := err.Error()
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			message = strings.TrimSpace(stderr.String())
 		}
 		action := classifyActionRequired(message)
@@ -1474,7 +1492,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 
 func extractSSEJSONRPCResponse(r io.Reader, expectedID json.RawMessage) ([]byte, error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
+	// A line holds a whole result plus its "data: " prefix.
+	scanner.Buffer(make([]byte, 1024*1024), int(bodycap.Result)+64)
 	var dataLines []string
 	flush := func() ([]byte, bool) {
 		if len(dataLines) == 0 {
@@ -1740,9 +1759,14 @@ func writeRPC(w interface{ Write([]byte) (int, error) }, id int64, method string
 	return err
 }
 
-func readRPC(reader *bufio.Reader) (rpcResponse, error) {
+// readRPC returns the stdio reply to request wantID. Lines that aren't JSON,
+// notifications and replies carrying another id are skipped; an error with
+// a null id (the server couldn't read the request) is returned as the reply.
+// A line longer than bodycap.Result fails the call.
+func readRPC(reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	want := json.RawMessage(strconv.FormatInt(wantID, 10))
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readLine(reader, bodycap.Result)
 		if err != nil {
 			return rpcResponse{}, err
 		}
@@ -1750,14 +1774,99 @@ func readRPC(reader *bufio.Reader) (rpcResponse, error) {
 		if len(line) == 0 {
 			continue
 		}
+		switch classifyJSONRPCResponsePayload(line, want) {
+		case jsonRPCResponseIDMatch, jsonRPCResponseNullIDError:
+		default:
+			continue
+		}
 		var resp rpcResponse
 		if err := json.Unmarshal(line, &resp); err != nil {
 			continue
 		}
-		if len(resp.ID) == 0 && len(resp.Result) == 0 && len(resp.Error) == 0 {
+		return resp, nil
+	}
+}
+
+// stdioStderrCap is how much of a stdio server's stderr is kept for error
+// messages. The rest is read and dropped, so a noisy server can neither grow
+// the gateway's memory nor put megabytes into a call's error.
+const stdioStderrCap = 64 << 10
+
+// stderrTruncatedNote ends the stderr text when some of it was dropped.
+const stderrTruncatedNote = "…[stderr truncated]"
+
+// lockedBuffer collects the first stdioStderrCap bytes of a stdio server's
+// stderr. os/exec copies into it from its own goroutine until Wait, while an
+// error path reads it before Wait.
+type lockedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	truncated bool
+}
+
+// Write keeps what fits under the cap and drops the rest, but always reports
+// the whole of p as written: an error would stop os/exec's copy and leave the
+// server blocked on a full stderr pipe.
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	keep := p
+	if room := stdioStderrCap - b.buf.Len(); len(keep) > room {
+		keep = keep[:room]
+		b.truncated = true
+	}
+	b.buf.Write(keep)
+	return len(p), nil
+}
+
+func (b *lockedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+// String returns the kept stderr, ending with stderrTruncatedNote when some
+// was dropped.
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	// The cut may split a UTF-8 character.
+	return strings.ToValidUTF8(b.buf.String(), "") + "\n" + stderrTruncatedNote
+}
+
+// stdioWaitDelay bounds how long Wait waits for a stdio server's output pipes
+// once the server has exited or been killed: a grandchild it started can hold
+// them open long after.
+const stdioWaitDelay = 2 * time.Second
+
+// readStdioRPC is readRPC for a running stdio server. When the read fails, for
+// an oversized reply above all, the server is killed: it may be blocked
+// writing the rest of that reply into a pipe nobody reads, and would otherwise
+// hold the call until its timeout.
+func readStdioRPC(cmd *exec.Cmd, reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	resp, err := readRPC(reader, wantID)
+	if err != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	return resp, err
+}
+
+// readLine reads one newline-terminated line of at most max bytes.
+func readLine(reader *bufio.Reader, max int64) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if int64(len(line)+len(chunk)) > max {
+			return nil, fmt.Errorf("stdio upstream: %w (%d bytes)", bodycap.ErrTooLarge, max)
+		}
+		line = append(line, chunk...)
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		return resp, nil
+		return line, err
 	}
 }
 
@@ -1776,9 +1885,6 @@ func looksLikeToolError(body []byte) bool {
 				continue
 			}
 			if isErr, ok := obj["isError"].(bool); ok && isErr {
-				return true
-			}
-			if text, ok := obj["text"].(string); ok && strings.Contains(strings.ToLower(text), "not found") {
 				return true
 			}
 		}

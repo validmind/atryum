@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/validmind/atryum/internal/bodycap"
 )
 
 // httpClient is the concrete AnthropicClient backed by api.anthropic.com.
@@ -66,7 +68,7 @@ func (c *httpClient) ListAgents(ctx context.Context) ([]AgentInfo, error) {
 			Data     []json.RawMessage `json:"data"`
 			NextPage string            `json:"next_page"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 			resp.Body.Close()
 			return nil, fmt.Errorf("list agents: decode: %w", err)
 		}
@@ -99,7 +101,7 @@ func (c *httpClient) GetAgent(ctx context.Context, agentID string) (AgentInfo, e
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return AgentInfo{}, fmt.Errorf("get agent: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := bodycap.ReadAll(resp.Body, bodycap.Result)
 	if err != nil {
 		return AgentInfo{}, err
 	}
@@ -130,7 +132,7 @@ func (c *httpClient) UpdateAgentMetadata(ctx context.Context, agentID string, ve
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return AgentInfo{}, fmt.Errorf("update agent metadata: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := bodycap.ReadAll(resp.Body, bodycap.Result)
 	if err != nil {
 		return AgentInfo{}, err
 	}
@@ -172,7 +174,7 @@ func (c *httpClient) ListSessions(ctx context.Context, filter SessionListFilter)
 			Data     []json.RawMessage `json:"data"`
 			NextPage string            `json:"next_page"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 			resp.Body.Close()
 			return nil, fmt.Errorf("list sessions: decode: %w", err)
 		}
@@ -373,7 +375,7 @@ func (c *httpClient) ListEventsSince(ctx context.Context, sessionID, afterEventI
 			Data     []json.RawMessage `json:"data"`
 			NextPage string            `json:"next_page"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 			resp.Body.Close()
 			return nil, fmt.Errorf("list events: decode: %w", err)
 		}
@@ -420,7 +422,7 @@ func (c *httpClient) StreamEvents(ctx context.Context, sessionID string) (EventS
 		resp.Body.Close()
 		return nil, fmt.Errorf("stream events: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(resp.Body) // bufio.Scanner caps each line itself
 	// A 1MiB line buffer accommodates large tool inputs/results inlined in a
 	// single SSE data frame.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)

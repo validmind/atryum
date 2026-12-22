@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/mcp"
 	"github.com/validmind/atryum/internal/netguard"
 )
@@ -186,7 +187,7 @@ func registerOAuthClient(ctx context.Context, rule netguard.Rule, trustedHost st
 		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d", resp.StatusCode)
 	}
 	var payload dynamicClientRegistrationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&payload); err != nil {
 		debugf("dcr registration reply not json status=%d err=%v", resp.StatusCode, err)
 		return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d with a reply that isn't OAuth JSON", resp.StatusCode)
 	}
