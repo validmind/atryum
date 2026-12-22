@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Changed
+
+- A tool result is no longer marked failed because its text contains "not
+  found". Only a JSON-RPC error, `isError: true` or an HTTP error status marks
+  a tool call failed. A server that reports errors only in plain text now shows
+  those calls as succeeded.
+
 ### Security
 
 - Disabling an agent now stops it however it connects. Before, only its `atr_`
@@ -248,6 +255,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ActionAgentCreate` themselves: one that delegates to `authz.Default` gets
   admin-only creation, and one that allows actions it doesn't know about
   lets members keep creating agents.
+- Replies from servers Atryum calls are size-capped: 10 MiB for MCP results
+  (HTTP and stdio), LLM judge replies and ValidMind backend replies, 1 MiB for
+  OAuth metadata, client registration and token replies. A reply over its cap
+  fails that call instead of being read into memory whole.
+- Atryum keeps only the first 64 KiB of a stdio server's stderr. Before, a
+  server writing hundreds of MiB to stderr grew Atryum's memory by as much and
+  put all of it into the call's error message. The rest is dropped, the message
+  ends with `…[stderr truncated]`, and the server can keep writing.
+- On stdio, Atryum takes only the reply whose id matches the request it sent;
+  replies for other ids are skipped.
+- An agent's poll of its own approved plan's status no longer gets past an
+  auto-deny rule. The poll used to be approved before invocation rules were
+  checked; now a matching auto-deny rule denies it like any other call.
+- The status-poll shortcut (which approves a poll of the agent's own plan
+  without asking the adherence judge) accepts a much narrower command, and
+  sends everything else to the judge as before:
+  - argv-style commands are checked one element at a time, and each element
+    must be a plain word with no quotes, spaces, `$` or other shell syntax;
+  - shell commands may use only plain words, single quotes, and double quotes
+    with `$NAME` (in header values only); backslashes, globs, `~`, `${...}`
+    and unterminated quotes are refused;
+  - curl headers must be `Name: value` (no `@file`);
+  - curl's verbose flag (`-v`, `--verbose`) is refused, as are `--trace*`,
+    `-i`/`--include` and `-w`/`--write-out`;
+  - a trailing `| jq` may only select fields (`.status`, `.actions[0].tool`),
+    with `-r`/`-c`/`-M` at most: no builtins such as `env` or
+    `input_filename`, no `$ENV`, `@sh` formats, `-n`, `-R`, `-f`,
+    `--rawfile`, `--slurpfile` or file arguments.
+- `PATCH /api/v1/external/invocations/{id}` records one outcome per
+  invocation. Two reports sent at the same moment could both be written, so
+  the second overwrote a finished invocation's status, result and completion
+  time, or moved it back to `executing`, leaving contradictory events in the
+  audit log. Now each report is written only if the invocation is still in
+  the status it was read in: the loser gets `409 Conflict` and changes
+  nothing. Repeating the recorded outcome still returns `200`. The endpoint
+  also accepted reports for calls the gateway proxied itself (`/mcp/{server}`
+  or `POST /api/v1/invocations`), so an agent could report a result for its
+  own call that the upstream never returned. Those now get `403 Forbidden`;
+  only invocations created by `POST /api/v1/external/invocations` accept
+  reports.
+- Agent-facing and unauthenticated endpoints no longer return raw database
+  errors (such as `sql: no rows in result set`). An unknown record now
+  answers 404 `not found` and any other store failure 500 `internal error`,
+  with the detail written to Atryum's log instead. This covers the external
+  plan endpoints (`/api/v1/external/plans/...`, where a path such as
+  `{id}/events` is answered like an unknown plan), the external invocation
+  and session endpoints, `/api/v1/invocations`, `/api/v1/agent/rules`, the
+  `/agent_ids`, `/invocations/` and `/models/` machine-key endpoints, and the
+  JSON-RPC errors of MCP `tools/list`, `tools/call` and the Atryum plan and
+  rules tools. Validation messages (a missing goal or tool name) still
+  reach the caller as before. The upstream OAuth callback
+  (`/api/v1/mcp/oauth/callback`) shows a generic page on failure (404 for an
+  unknown or expired sign-in, 500 for a store failure, 400 otherwise); the
+  console still shows why a connect failed on the server.
+- The operator sign-in cookie is `Secure` whenever the browser reaches
+  Atryum over HTTPS: a TLS connection, a proxy's `X-Forwarded-Proto: https`
+  (now also its first entry when a chain of proxies sends a list), or an
+  `https://` `[server] public_base_url`. The last covers a proxy that
+  terminates TLS and forwards plain HTTP without `X-Forwarded-Proto`, which
+  left the cookie without `Secure` before. It stays `HttpOnly` and
+  `SameSite=Strict`. With plain HTTP and no `https://` `public_base_url`
+  (local development on `http://localhost`) the cookie is not `Secure`, as
+  before. If you set an `https://` `public_base_url` but sign in over plain
+  HTTP on another host name, the browser drops the cookie: sign in through
+  the public URL.
+- Demo Keycloak: no default admin password (set `KEYCLOAK_ADMIN_PASSWORD`;
+  `just up` generates one), anonymous Dynamic Client Registration closed
+  unless `KEYCLOAK_ALLOW_ANONYMOUS_DCR=true`, and the `atryum_admin` claim now
+  comes from the `atryum-admin` realm role (demo user `admin`); set
+  `admin_claim_value = "atryum-admin"`.
 
 ### Fixed
 
