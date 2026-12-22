@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,7 +178,17 @@ func newSQLiteCASEnv(t *testing.T, upstreamURL string) *casEnv {
 // Postgres schema, sharing a judge and a plan gate.
 func postgresCASEnvs(t *testing.T, upstreamURL string) (*casEnv, *casEnv) {
 	t.Helper()
+	return postgresCASEnvsAt(t, upstreamURL, "")
+}
+
+// postgresCASEnvsAt is postgresCASEnvs on connections whose default
+// transaction isolation is isolation ("" keeps the server's default).
+func postgresCASEnvsAt(t *testing.T, upstreamURL, isolation string) (*casEnv, *casEnv) {
+	t.Helper()
 	dsn, _ := postgresReplicas(t, upstreamURL)
+	if isolation != "" {
+		dsn += "&default_transaction_isolation=" + url.QueryEscape(isolation)
+	}
 	judge, gate := newCASJudge(), &planGate{}
 	open := func() *casEnv {
 		db, err := store.OpenPostgres(dsn)
@@ -451,6 +462,15 @@ func checkConcurrentStepRunsOnce(t *testing.T, ea, eb *casEnv) {
 	if approved != 1 {
 		t.Fatalf("%d of 2 concurrent runs of one plan step approved (%s, %s), want 1", approved, ra.Status, rb.Status)
 	}
+	for _, r := range []invocation.InvocationResponse{ra, rb} {
+		got, err := ea.svc.Get(context.Background(), r.InvocationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != r.Status {
+			t.Fatalf("call %s stored as %s, answered %s", r.InvocationID, got.Status, r.Status)
+		}
+	}
 }
 
 func TestConcurrentFinalPlanStepRunsOnce(t *testing.T) {
@@ -546,7 +566,13 @@ func TestPostgresPlanDecisionsRaceOneWins(t *testing.T) {
 	}
 }
 
+// Whatever the database's default isolation level, the call that loses the
+// race for a step is denied, not failed.
 func TestPostgresConcurrentPlanStepRunsOnce(t *testing.T) {
-	a, b := postgresCASEnvs(t, "")
-	checkConcurrentStepRunsOnce(t, a, b)
+	for _, isolation := range []string{"read committed", "repeatable read", "serializable"} {
+		t.Run(isolation, func(t *testing.T) {
+			a, b := postgresCASEnvsAt(t, "", isolation)
+			checkConcurrentStepRunsOnce(t, a, b)
+		})
+	}
 }

@@ -17,10 +17,13 @@ import (
 // ClaimPlanStep reserves inv's plan step (inv.PlanID, inv.PlanStepIndex) for
 // inv. A step is reserved once: the unique index on plan_step_claim refuses
 // a second invocation for the same step with invocation.ErrPlanStepTaken,
-// whichever transaction commits first. Claiming again for the same
-// invocation is a no-op. It joins the transaction ctx carries (see WithTx);
-// on Postgres a refusal aborts that transaction, so the caller must roll
-// back.
+// whichever transaction commits first. Under SERIALIZABLE, Postgres can
+// refuse the loser with a serialization failure (40001) instead of the
+// duplicate key; that also means another call claimed the step and is
+// refused the same way, as UpdateResultFrom treats a 40001 as a lost race.
+// Claiming again for the same invocation is a no-op. It joins the
+// transaction ctx carries (see WithTx); on Postgres a refusal aborts that
+// transaction, so the caller must roll back.
 func (r *InvocationRepo) ClaimPlanStep(ctx context.Context, inv invocation.Invocation) error {
 	if inv.PlanID == nil || inv.PlanStepIndex == nil {
 		return fmt.Errorf("invocation %s has no plan step to claim", inv.InvocationID)
@@ -35,7 +38,7 @@ func (r *InvocationRepo) ClaimPlanStep(ctx context.Context, inv invocation.Invoc
 		return err
 	}
 	res, err := conn(ctx, r.db).ExecContext(ctx, query, args...)
-	if isUniqueViolation(err) {
+	if isUniqueViolation(err) || isSerializationFailure(err) {
 		return fmt.Errorf("plan %s step %d: %w", *inv.PlanID, *inv.PlanStepIndex+1, invocation.ErrPlanStepTaken)
 	}
 	if err != nil {
@@ -77,4 +80,9 @@ func isUniqueViolation(err error) bool {
 		return sqErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE
 	}
 	return false
+}
+
+func isSerializationFailure(err error) bool {
+	pgErr := (*pgconn.PgError)(nil)
+	return errors.As(err, &pgErr) && pgErr.Code == "40001"
 }
