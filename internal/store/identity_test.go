@@ -72,6 +72,10 @@ func TestAPIKeysResolveActiveHonoursRevokeExpiryAndDisabledCreator(t *testing.T)
 	if err != nil {
 		t.Fatalf("UpsertLogin: %v", err)
 	}
+	// A member issues keys only for agents they belong to.
+	if err := NewAgentMembersRepo(db).Add(ctx, "agent-1", alice.ID, ""); err != nil {
+		t.Fatalf("Add member: %v", err)
+	}
 
 	live, err := keys.Create(ctx, APIKey{AgentID: "agent-1", CreatedBy: alice.ID, Name: "laptop", KeyHash: "hash-live", KeyPrefix: "atr_live"})
 	if err != nil {
@@ -181,6 +185,9 @@ func TestAgentMembersRepoAndKeyCascadeOnRemoval(t *testing.T) {
 		t.Fatalf("AgentIDsForUser: %v err=%v", ids, err)
 	}
 
+	if err := members.Add(ctx, "agent-2", alice.ID, ""); err != nil {
+		t.Fatalf("Add agent-2: %v", err)
+	}
 	if _, err := keys.Create(ctx, APIKey{AgentID: "agent-1", CreatedBy: alice.ID, KeyHash: "h1", KeyPrefix: "p1"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -253,5 +260,104 @@ func TestUsersRepoSetRoleIsKeptAcrossLogins(t *testing.T) {
 	bob, err = users.UpsertLogin(ctx, "https://idp.example", "sub-2", "b@example.com", "Bob", UserRoleAdmin)
 	if err != nil || bob.Role != UserRoleAdmin || bob.RoleSource != UserRoleSourceIdP {
 		t.Fatalf("idp-managed user should follow the claim: %+v (err=%v)", bob, err)
+	}
+}
+
+// A key an admin issued on an agent they don't belong to stops resolving once
+// they are demoted to member, whether an operator demoted them or their IdP
+// login did, and resolves again if they are made admin again. Their key on an
+// agent they do belong to keeps working throughout.
+func TestAPIKeysResolveActiveStopsCrossAgentKeysOfADemotedAdmin(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	if err := InitDB(db); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	ctx := context.Background()
+	users := NewUsersRepo(db)
+	keys := NewAPIKeysRepo(db)
+	seedAgent(t, db, "own")
+	seedAgent(t, db, "other")
+	bob, err := users.UpsertLogin(ctx, "https://idp.example", "sub-b", "b@example.com", "Bob", UserRoleAdmin)
+	if err != nil {
+		t.Fatalf("UpsertLogin: %v", err)
+	}
+	if err := NewAgentMembersRepo(db).Add(ctx, "own", bob.ID, ""); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	for _, k := range []APIKey{
+		{AgentID: "own", CreatedBy: bob.ID, KeyHash: "h-own", KeyPrefix: "p1"},
+		{AgentID: "other", CreatedBy: bob.ID, KeyHash: "h-other", KeyPrefix: "p2"},
+	} {
+		if _, err := keys.Create(ctx, k); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	resolves := func(hash string) bool {
+		_, err := keys.ResolveActive(ctx, hash, time.Now())
+		if err != nil && err != sql.ErrNoRows {
+			t.Fatalf("ResolveActive(%s): %v", hash, err)
+		}
+		return err == nil
+	}
+	if !resolves("h-own") || !resolves("h-other") {
+		t.Fatal("an admin's keys must resolve")
+	}
+
+	// Demoted by an IdP login.
+	if _, err := users.UpsertLogin(ctx, "https://idp.example", "sub-b", "b@example.com", "Bob", UserRoleMember); err != nil {
+		t.Fatalf("UpsertLogin demote: %v", err)
+	}
+	if !resolves("h-own") || resolves("h-other") {
+		t.Fatal("after an IdP demotion: want the own-agent key only")
+	}
+	// Promoted, then demoted by an operator.
+	if err := users.SetRole(ctx, bob.ID, UserRoleAdmin); err != nil {
+		t.Fatalf("SetRole admin: %v", err)
+	}
+	if !resolves("h-other") {
+		t.Fatal("made admin again: the cross-agent key must resolve")
+	}
+	if err := users.SetRole(ctx, bob.ID, UserRoleMember); err != nil {
+		t.Fatalf("SetRole member: %v", err)
+	}
+	if !resolves("h-own") || resolves("h-other") {
+		t.Fatal("after an operator demotion: want the own-agent key only")
+	}
+}
+
+// An embedder that writes users rows itself (Agent Authority writes its
+// people with no role and no last_login_at, and never writes agent_members)
+// keeps its keys: the role and membership check applies only to users
+// Atryum's own login provisioned. An Atryum-login member's key on an agent
+// they don't belong to is still refused.
+func TestAPIKeysResolveActiveLeavesEmbedderUsersAlone(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	if err := InitDB(db); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	ctx := context.Background()
+	keys := NewAPIKeysRepo(db)
+	seedAgent(t, db, "agent-1")
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (id, issuer, subject, email, name) VALUES ('p-1', 'agent-authority', 'p-1', 'p@example-bank.com', 'P')`); err != nil {
+		t.Fatalf("embedder users row: %v", err)
+	}
+	if _, err := keys.Create(ctx, APIKey{AgentID: "agent-1", CreatedBy: "p-1", KeyHash: "h-embedder", KeyPrefix: "p1"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := keys.ResolveActive(ctx, "h-embedder", time.Now()); err != nil {
+		t.Fatalf("an embedder's key: %v, want it to resolve", err)
+	}
+
+	carol, err := NewUsersRepo(db).UpsertLogin(ctx, "https://idp.example", "sub-c", "c@example.com", "Carol", UserRoleMember)
+	if err != nil {
+		t.Fatalf("UpsertLogin: %v", err)
+	}
+	if _, err := keys.Create(ctx, APIKey{AgentID: "agent-1", CreatedBy: carol.ID, KeyHash: "h-carol", KeyPrefix: "p2"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := keys.ResolveActive(ctx, "h-carol", time.Now()); err != sql.ErrNoRows {
+		t.Fatalf("an Atryum-login member's key on an agent they don't belong to: %v, want sql.ErrNoRows", err)
 	}
 }

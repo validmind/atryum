@@ -42,25 +42,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
-### Changed
-
-- A tool result is no longer marked failed because its text contains "not
-  found". Only a JSON-RPC error, `isError: true` or an HTTP error status marks
-  a tool call failed. A server that reports errors only in plain text now shows
-  those calls as succeeded.
-
 ### Security
 
-- Replies from servers Atryum calls are size-capped: 10 MiB for MCP results
-  (HTTP and stdio), LLM judge replies and ValidMind backend replies, 1 MiB for
-  OAuth metadata, client registration and token replies. A reply over its cap
-  fails that call instead of being read into memory whole.
-- Atryum keeps only the first 64 KiB of a stdio server's stderr. Before, a
-  server writing hundreds of MiB to stderr grew Atryum's memory by as much and
-  put all of it into the call's error message. The rest is dropped, the message
-  ends with `…[stderr truncated]`, and the server can keep writing.
-- On stdio, Atryum takes only the reply whose id matches the request it sent;
-  replies for other ids are skipped.
+- Disabling an agent now stops it however it connects. Before, only its `atr_`
+  API keys were refused: an IdP token, a self-declared agent ID or a Claude
+  Managed Agent bound to the agent kept making tool calls and submitting plans.
+  Invoke, Submit and SubmitPlan now refuse a disabled agent with `403`, and so
+  does the MCP proxy for the methods it forwards to the upstream as they are.
+- A key an admin issued for an agent they don't belong to stops working when
+  the admin is made a member, whether on the Users page or by their identity
+  provider at sign-in. Key resolution now checks that the key's creator is
+  still an admin or a member of the key's agent, which also covers a user
+  disable or member removal whose key revocation failed part-way. The check
+  applies only to users Atryum's own sign-in created: an embedding program
+  that writes `users` rows itself (such as Agent Authority) keeps its keys
+  working, and `agent_members` is not read for them.
 - Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
   token exchange and refresh used to log the token endpoint's raw reply,
   access and refresh tokens included; they now log the status, reply size,
@@ -97,7 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test the server. List names in full, separated by commas or spaces: a list
   holding a wildcard, or a name with anything but letters, digits and
   underscores (or starting with a digit), is refused.
-
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each
