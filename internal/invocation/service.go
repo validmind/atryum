@@ -113,6 +113,37 @@ type AgentRecord struct {
 	// ids; grouping them under one record lets plan matching treat them as
 	// the same agent instead of requiring the exact same string everywhere.
 	AgentIDs []string
+	// Disabled is true when an admin turned the agent off. A disabled agent is
+	// refused on every identity that resolves to it (JWT, Claude Managed Agent
+	// binding, self-declared agent_id), not only on its atr_ keys. The zero
+	// value is enabled, so a lookup that doesn't know is unchanged.
+	Disabled bool
+}
+
+// ErrAgentDisabled is returned when the calling identity resolves to an agent
+// an admin has disabled.
+var ErrAgentDisabled = errors.New("agent is disabled")
+
+// refuseDisabledAgent returns ErrAgentDisabled when agentID resolves to a
+// disabled agent. An identity that resolves to no agent is handled as before
+// (rule matching, the default agent); only a known, disabled agent is refused.
+// The default-agent fallback is deliberately not consulted: disabling the
+// default agent must not refuse every unregistered caller.
+func (s *Service) refuseDisabledAgent(ctx context.Context, agentID string) error {
+	if s.agents == nil || agentID == "" {
+		return nil
+	}
+	rec, err := s.agents.GetByAgentID(ctx, agentID)
+	if err != nil || !rec.Disabled {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrAgentDisabled, agentID)
+}
+
+// RefuseDisabledAgent is refuseDisabledAgent for callers outside the service:
+// the MCP handler checks it before forwarding a method to the upstream as is.
+func (s *Service) RefuseDisabledAgent(ctx context.Context, agentID string) error {
+	return s.refuseDisabledAgent(ctx, agentID)
 }
 
 // EvaluatorClient is the minimal interface required by the invocation service
@@ -369,6 +400,10 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 	}
 	if req.Tool == "" {
 		return InvocationResponse{}, fmt.Errorf("tool is required")
+	}
+	// Refused before anything else, upstream resolution included.
+	if err := s.refuseDisabledAgent(ctx, auth.AgentIDFromContext(ctx)); err != nil {
+		return InvocationResponse{}, err
 	}
 	ctx, span := tracer.Start(ctx, "atryum.invocation", trace.WithAttributes(
 		attribute.String("atryum.server", req.Server),
@@ -1602,6 +1637,9 @@ func (s *Service) Submit(ctx context.Context, req ExternalSubmitRequest) (Invoca
 	}
 	if len([]rune(agentID)) > maxExternalSessionAgentIDChars {
 		return InvocationResponse{}, fmt.Errorf("agent_id is too long")
+	}
+	if err := s.refuseDisabledAgent(ctx, agentID); err != nil {
+		return InvocationResponse{}, err
 	}
 	// Upstream is always empty on this path (see below), which also keeps a
 	// key used for an Invoke from matching a Submit.

@@ -44,24 +44,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- An agent's poll of its own approved plan's status no longer gets past an
-  auto-deny rule. The poll used to be approved before invocation rules were
-  checked; now a matching auto-deny rule denies it like any other call.
-- The status-poll shortcut (which approves a poll of the agent's own plan
-  without asking the adherence judge) accepts a much narrower command, and
-  sends everything else to the judge as before:
-  - argv-style commands are checked one element at a time, and each element
-    must be a plain word with no quotes, spaces, `$` or other shell syntax;
-  - shell commands may use only plain words, single quotes, and double quotes
-    with `$NAME` (in header values only); backslashes, globs, `~`, `${...}`
-    and unterminated quotes are refused;
-  - curl headers must be `Name: value` (no `@file`);
-  - curl's verbose flag (`-v`, `--verbose`) is refused, as are `--trace*`,
-    `-i`/`--include` and `-w`/`--write-out`;
-  - a trailing `| jq` may only select fields (`.status`, `.actions[0].tool`),
-    with `-r`/`-c`/`-M` at most: no builtins such as `env` or
-    `input_filename`, no `$ENV`, `@sh` formats, `-n`, `-R`, `-f`,
-    `--rawfile`, `--slurpfile` or file arguments.
+- Disabling an agent now stops it however it connects. Before, only its `atr_`
+  API keys were refused: an IdP token, a self-declared agent ID or a Claude
+  Managed Agent bound to the agent kept making tool calls and submitting plans.
+  Invoke, Submit and SubmitPlan now refuse a disabled agent with `403`, and so
+  does the MCP proxy for the methods it forwards to the upstream as they are.
+- A key an admin issued for an agent they don't belong to stops working when
+  the admin is made a member, whether on the Users page or by their identity
+  provider at sign-in. Key resolution now checks that the key's creator is
+  still an admin or a member of the key's agent, which also covers a user
+  disable or member removal whose key revocation failed part-way. The check
+  applies only to users Atryum's own sign-in created: an embedding program
+  that writes `users` rows itself (such as Agent Authority) keeps its keys
+  working, and `agent_members` is not read for them.
 - Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
   token exchange and refresh used to log the token endpoint's raw reply,
   access and refresh tokens included; they now log the status, reply size,
@@ -98,7 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test the server. List names in full, separated by commas or spaces: a list
   holding a wildcard, or a name with anything but letters, digits and
   underscores (or starting with a digit), is refused.
-
 - `WithPublicUpstreamsOnly` lets an embedding program guard every connection
   Atryum makes for an HTTP upstream. A program whose upstreams are registered
   by people it doesn't trust with its network (a hosted service where each

@@ -110,6 +110,9 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 	if agentID == "" {
 		return Plan{}, fmt.Errorf("agent identity is required to submit a plan (authenticate or set agent_id)")
 	}
+	if err := s.refuseDisabledAgent(ctx, agentID); err != nil {
+		return Plan{}, err
+	}
 	if strings.TrimSpace(req.Goal) == "" {
 		return Plan{}, fmt.Errorf("goal is required")
 	}
