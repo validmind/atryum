@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Reviewer attribution on approvals, denials and plan decisions (approve,
+  deny, revise, expire) now comes from the signed-in identity (email, else
+  user ID), on the record and its event. A body's `actor_id` is honored only
+  from the machine key, for a proxy that forwards its own signed-in reviewer;
+  a rule created with a decision is saved only if the decision is.
 - Disabling an agent now stops it however it connects. Before, only its `atr_`
   API keys were refused: an IdP token, a self-declared agent ID or a Claude
   Managed Agent bound to the agent kept making tool calls and submitting plans.

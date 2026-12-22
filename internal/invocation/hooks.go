@@ -132,6 +132,14 @@ func (s *Service) SetDecisionWaker(w DecisionWaker) { s.wake = w }
 // SetEventHook calls h for every invocation change, inside its transaction.
 func (s *Service) SetEventHook(h EventHook) { s.hook = h }
 
+// Atomically runs fn in one transaction when SetTx gave the service one:
+// Approve, Deny and repository writes made with the ctx fn receives join it,
+// and an error from fn rolls them all back. Without SetTx, fn runs as is and
+// each write commits on its own.
+func (s *Service) Atomically(ctx context.Context, fn func(ctx context.Context) error) error {
+	return s.runTx(ctx, func(ctx context.Context, _ *sql.Tx) error { return fn(ctx) })
+}
+
 func (s *Service) runTx(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	if s.inTx == nil {
 		return fn(ctx, nil)

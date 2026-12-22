@@ -54,6 +54,9 @@ type service interface {
 	Events(ctx context.Context, invocationID string, filter invocation.EventListFilter) (invocation.EventListResponse, error)
 	Approve(ctx context.Context, invocationID string, actorID string) error
 	Deny(ctx context.Context, invocationID string, message string, actorID string) error
+	// Atomically runs fn in one transaction where the service has one;
+	// Approve, Deny and repository writes made with fn's ctx join it.
+	Atomically(ctx context.Context, fn func(ctx context.Context) error) error
 	Submit(ctx context.Context, req invocation.ExternalSubmitRequest) (invocation.InvocationResponse, error)
 	CreateSession(ctx context.Context, req invocation.CreateSessionRequest, agentID string) (invocation.SessionResponse, error)
 	RecordExecution(ctx context.Context, invocationID string, update invocation.ExternalExecutionUpdate) (invocation.InvocationResponse, error)
@@ -63,10 +66,10 @@ type service interface {
 	GetPlan(ctx context.Context, id string) (invocation.Plan, error)
 	ListPlans(ctx context.Context, filter invocation.PlanListFilter) (invocation.PlanListResponse, error)
 	ListPlanRevisions(ctx context.Context, id string) ([]invocation.Plan, error)
-	ApprovePlan(ctx context.Context, id string, ttlSeconds int) (invocation.Plan, error)
-	DenyPlan(ctx context.Context, id string, message string) (invocation.Plan, error)
-	RequestPlanRevision(ctx context.Context, id string, feedback string) (invocation.Plan, error)
-	ExpirePlan(ctx context.Context, id string) (invocation.Plan, error)
+	ApprovePlan(ctx context.Context, id string, ttlSeconds int, actorID string) (invocation.Plan, error)
+	DenyPlan(ctx context.Context, id string, message string, actorID string) (invocation.Plan, error)
+	RequestPlanRevision(ctx context.Context, id string, feedback string, actorID string) (invocation.Plan, error)
+	ExpirePlan(ctx context.Context, id string, actorID string) (invocation.Plan, error)
 	CancelPlan(ctx context.Context, id string) (invocation.Plan, error)
 	PlanEvents(ctx context.Context, id string, filter invocation.EventListFilter) (invocation.EventListResponse, error)
 	PlansEnabled() bool
@@ -294,13 +297,15 @@ type PolicyUpdateRequest struct {
 
 type ApproveRequest struct {
 	CreateRule *OperatorRuleInput `json:"create_rule,omitempty"`
-	ActorID    string             `json:"actor_id,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type DenyRequest struct {
 	Message    string             `json:"message,omitempty"`
 	CreateRule *OperatorRuleInput `json:"create_rule,omitempty"`
-	ActorID    string             `json:"actor_id,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 // OperatorServer is the operator API's view of an upstream MCP server.
@@ -2668,44 +2673,10 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		if req.CreateRule != nil {
-			if err := validateRuleInput(*req.CreateRule); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			inv, err := h.svc.Get(r.Context(), id)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			anchorID := ""
-			if inv.MatchedRuleID != nil {
-				anchorID = *inv.MatchedRuleID
-			}
-			enabled := true
-			if req.CreateRule.Enabled != nil {
-				enabled = *req.CreateRule.Enabled
-			}
-			newRule := store.Rule{
-				ID:              "rule_" + newUUID(),
-				Action:          req.CreateRule.Action,
-				ServerPatterns:  normalizePatternSlice(req.CreateRule.ServerPatterns),
-				ToolPatterns:    normalizePatternSlice(req.CreateRule.ToolPatterns),
-				ModelConfigCUID: req.CreateRule.ModelConfigCUID,
-				AgentCUIDs:      normalizePatternSlice(req.CreateRule.AgentCUIDs),
-				Description:     req.CreateRule.Description,
-				Enabled:         enabled,
-			}
-			if err := h.rulesRepo.InsertBefore(r.Context(), anchorID, newRule); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		if err := h.svc.Approve(r.Context(), id, req.ActorID); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		actor := reviewActor(r, req.ActorID)
+		h.decideInvocation(w, r, id, req.CreateRule, func(ctx context.Context) error {
+			return h.svc.Approve(ctx, id, actor)
+		})
 		return
 	}
 	if strings.HasSuffix(trimmed, "/summarize") {
@@ -2729,44 +2700,10 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		if req.CreateRule != nil {
-			if err := validateRuleInput(*req.CreateRule); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			inv, err := h.svc.Get(r.Context(), id)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			anchorID := ""
-			if inv.MatchedRuleID != nil {
-				anchorID = *inv.MatchedRuleID
-			}
-			enabled := true
-			if req.CreateRule.Enabled != nil {
-				enabled = *req.CreateRule.Enabled
-			}
-			newRule := store.Rule{
-				ID:              "rule_" + newUUID(),
-				Action:          req.CreateRule.Action,
-				ServerPatterns:  normalizePatternSlice(req.CreateRule.ServerPatterns),
-				ToolPatterns:    normalizePatternSlice(req.CreateRule.ToolPatterns),
-				ModelConfigCUID: req.CreateRule.ModelConfigCUID,
-				AgentCUIDs:      normalizePatternSlice(req.CreateRule.AgentCUIDs),
-				Description:     req.CreateRule.Description,
-				Enabled:         enabled,
-			}
-			if err := h.rulesRepo.InsertBefore(r.Context(), anchorID, newRule); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		if err := h.svc.Deny(r.Context(), id, req.Message, req.ActorID); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		actor := reviewActor(r, req.ActorID)
+		h.decideInvocation(w, r, id, req.CreateRule, func(ctx context.Context) error {
+			return h.svc.Deny(ctx, id, req.Message, actor)
+		})
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -2783,6 +2720,89 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// reviewActor names the person behind a review decision for its audit
+// record: the signed-in reviewer's email, else their user ID. A body's
+// actor_id is honored only from the machine key, the trusted server-to-server
+// caller (such as a product that embeds Atryum and signs its own reviewers
+// in), which forwards the reviewer it authenticated. Anyone else's actor_id
+// is ignored, and a principal with no identity of its own (the operator
+// token, or auth turned off) records no actor.
+func reviewActor(r *http.Request, supplied string) string {
+	p, ok := authz.PrincipalFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	if p.Method == authz.MethodMachineKey {
+		return strings.TrimSpace(supplied)
+	}
+	if email := strings.TrimSpace(p.Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(p.UserID)
+}
+
+// decideInvocation records a review decision, plus the rule the reviewer
+// asked to create with it, in one transaction: if the decision fails (the
+// call was already decided, say) the rule is not kept, and if the rule
+// cannot be saved the decision is rolled back. The decision runs first so
+// that, on a service without transactions, a refused decision still leaves
+// no rule behind.
+func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id string, input *OperatorRuleInput, decide func(ctx context.Context) error) {
+	var newRule *store.Rule
+	anchorID := ""
+	if input != nil {
+		if err := validateRuleInput(*input); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		inv, err := h.svc.Get(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if inv.MatchedRuleID != nil {
+			anchorID = *inv.MatchedRuleID
+		}
+		enabled := true
+		if input.Enabled != nil {
+			enabled = *input.Enabled
+		}
+		newRule = &store.Rule{
+			ID:              "rule_" + newUUID(),
+			Action:          input.Action,
+			ServerPatterns:  normalizePatternSlice(input.ServerPatterns),
+			ToolPatterns:    normalizePatternSlice(input.ToolPatterns),
+			ModelConfigCUID: input.ModelConfigCUID,
+			AgentCUIDs:      normalizePatternSlice(input.AgentCUIDs),
+			Description:     input.Description,
+			Enabled:         enabled,
+		}
+	}
+	var ruleErr error
+	err := h.svc.Atomically(r.Context(), func(ctx context.Context) error {
+		if err := decide(ctx); err != nil {
+			return err
+		}
+		if newRule == nil {
+			return nil
+		}
+		if err := h.rulesRepo.InsertBefore(ctx, anchorID, *newRule); err != nil {
+			ruleErr = err
+			return err
+		}
+		return nil
+	})
+	if ruleErr != nil {
+		writeError(w, http.StatusInternalServerError, ruleErr.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // SummarizeInvocationRequest is the JSON body accepted by
@@ -4878,14 +4898,26 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 // PlanApproveRequest optionally overrides the pass TTL the agent requested.
 type PlanApproveRequest struct {
 	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type PlanDenyRequest struct {
 	Message string `json:"message,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type PlanReviseRequest struct {
 	Feedback string `json:"feedback"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
+}
+
+// PlanExpireRequest is the optional body of a plan's expire route.
+type PlanExpireRequest struct {
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 // PlanDetailResponse is the review detail view: the plan plus its direct revisions.
@@ -5104,7 +5136,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds)
+		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds, reviewActor(r, req.ActorID))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -5122,7 +5154,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message)
+		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message, reviewActor(r, req.ActorID))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -5144,7 +5176,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "feedback is required")
 			return
 		}
-		plan, err := h.svc.RequestPlanRevision(r.Context(), id, req.Feedback)
+		plan, err := h.svc.RequestPlanRevision(r.Context(), id, req.Feedback, reviewActor(r, req.ActorID))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -5158,7 +5190,11 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/expire"), "/")
-		plan, err := h.svc.ExpirePlan(r.Context(), id)
+		var req PlanExpireRequest
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
+		plan, err := h.svc.ExpirePlan(r.Context(), id, reviewActor(r, req.ActorID))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

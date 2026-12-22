@@ -64,7 +64,7 @@ Every tool call is a durable invocation row with status transitions logged as `i
 <img width="1769" height="647" alt="image" src="https://github.com/user-attachments/assets/40ae26d8-9ab9-420e-acfe-13d4cda52c7b" />
 
 
-The approval record tracks status (auto_approved, auto_denied, approved, denied), reason, actor (for human decisions), and decision timestamp. The matched rule's ID is recorded alongside for audit.
+The approval record tracks status (auto_approved, auto_denied, approved, denied), reason, actor (for human decisions), and decision timestamp. The matched rule's ID is recorded alongside for audit. The actor is the signed-in reviewer (their email, else their user ID), for invocations and plans alike; a request's `actor_id` is honored only from the machine key (`[api_key]`), so a server-to-server proxy can name the reviewer it signed in. Decisions made with the operator token, or with auth turned off, record no actor.
 
 External invocations (the hook path where the harness executes the tool itself) have additional `running`, `completed`, `failed`, `cancelled` execution states reported via `PATCH /api/v1/external/invocations/{id}`.
 

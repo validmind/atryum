@@ -100,6 +100,9 @@ func (s *stubService) Events(context.Context, string, invocation.EventListFilter
 }
 func (s *stubService) Approve(context.Context, string, string) error      { return nil }
 func (s *stubService) Deny(context.Context, string, string, string) error { return nil }
+func (s *stubService) Atomically(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 func (s *stubService) Submit(ctx context.Context, req invocation.ExternalSubmitRequest) (invocation.InvocationResponse, error) {
 	s.submitReq = &req
 	s.submitCtx = ctx
@@ -148,22 +151,22 @@ func (s *stubService) ListPlans(_ context.Context, filter invocation.PlanListFil
 func (s *stubService) ListPlanRevisions(context.Context, string) ([]invocation.Plan, error) {
 	return []invocation.Plan{}, nil
 }
-func (s *stubService) ApprovePlan(_ context.Context, id string, ttlSeconds int) (invocation.Plan, error) {
+func (s *stubService) ApprovePlan(_ context.Context, id string, ttlSeconds int, _ string) (invocation.Plan, error) {
 	s.planApproveID = id
 	s.planTTL = ttlSeconds
 	return s.plan, s.planErr
 }
-func (s *stubService) DenyPlan(_ context.Context, id string, message string) (invocation.Plan, error) {
+func (s *stubService) DenyPlan(_ context.Context, id string, message string, _ string) (invocation.Plan, error) {
 	s.planDenyID = id
 	s.planDenyMsg = message
 	return s.plan, s.planErr
 }
-func (s *stubService) RequestPlanRevision(_ context.Context, id string, feedback string) (invocation.Plan, error) {
+func (s *stubService) RequestPlanRevision(_ context.Context, id string, feedback string, _ string) (invocation.Plan, error) {
 	s.planReviseID = id
 	s.planFeedback = feedback
 	return s.plan, s.planErr
 }
-func (s *stubService) ExpirePlan(_ context.Context, id string) (invocation.Plan, error) {
+func (s *stubService) ExpirePlan(_ context.Context, id string, _ string) (invocation.Plan, error) {
 	s.planExpireID = id
 	return s.plan, s.planErr
 }

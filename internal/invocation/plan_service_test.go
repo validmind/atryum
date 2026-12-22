@@ -674,7 +674,7 @@ func TestConfiguredPlanTTLBoundsClampSubmissionAndApproval(t *testing.T) {
 		t.Fatalf("oversized ttl = %d, want configured max 600", over.TTLSeconds)
 	}
 
-	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 9999)
+	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 9999, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +705,7 @@ func TestApprovePlanReclampsStoredTTLToCurrentCeiling(t *testing.T) {
 
 	// A restart/config reload can lower the ceiling before human approval.
 	svc.SetPlanTTLBounds(120, 600)
-	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 0)
+	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,7 +904,7 @@ func TestPlanInvocationRulesStopAtEarlierHumanApproval(t *testing.T) {
 	if judge.planCallCount() != 1 {
 		t.Fatalf("mandatory charter review calls = %d, want 1", judge.planCallCount())
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := svc.Submit(ctx, invocation.ExternalSubmitRequest{
@@ -1005,7 +1005,7 @@ func TestPlanStepRechecksInvocationAutoDenyBeforeAdherence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1052,7 +1052,7 @@ func TestHumanApprovedPlanSatisfiesAIEscalationAtExecution(t *testing.T) {
 	if plan.Status != invocation.PlanStatusPendingApproval || plan.MatchedRuleID == nil || *plan.MatchedRuleID != "ai-delete" || plan.Approval == nil || plan.Approval.Status != "ai_escalated" {
 		t.Fatalf("plan = %+v, want AI rule to escalate whole plan to a human", plan)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1192,7 +1192,7 @@ func TestApprovedPlanGrantsPassToMatchingSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1268,7 +1268,7 @@ func TestApprovedPlanMatchesForAuthenticatedAgentWithNoRegisteredAliases(t *test
 	if plan.AgentID != "verified-client-id" {
 		t.Fatalf("plan.AgentID = %q, want verified-client-id (context identity must win over self-declared body field)", plan.AgentID)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1307,7 +1307,7 @@ func TestApprovedPlanMatchesRegisteredAgentAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1357,7 +1357,7 @@ func TestApprovedPlanMatchesWhenResolvedRecordOmitsAuthenticatedID(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1390,7 +1390,7 @@ func TestApprovedPlanAttachesAcrossHarnessToolNameMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1430,7 +1430,7 @@ func TestPlanActionWithoutServerIsScopedToSubmittingSource(t *testing.T) {
 	if plan.Actions[0].Server != "server-a" {
 		t.Fatalf("action server = %q, want submitting source", plan.Actions[0].Server)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1563,7 +1563,7 @@ func TestPlanGatedCallDeniedWhenItViolatesCharter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1601,7 +1601,7 @@ func TestPlanStepsMaySkipForwardButCannotGoBackwards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1645,7 +1645,7 @@ func TestAdherenceJudgeSelectsUniqueRepeatedToolAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1693,7 +1693,7 @@ func TestAdherenceJudgeApprovesMultipleRepeatedToolMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1772,7 +1772,7 @@ func TestDuplicateActionsBindEarliestUnexecutedStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1845,7 +1845,7 @@ func TestAdherenceJudgeApprovesPositiveRepeatedToolMatchDespiteOtherUncertainty(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1891,7 +1891,7 @@ func TestAdherenceJudgeEscalatesUncertainRepeatedToolActions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+			if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1923,7 +1923,7 @@ func TestRepeatedToolPlanStatusPollFastPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1954,7 +1954,7 @@ func TestPlanAdherenceHistoryIsFencedAgainstInjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, err = svc.Submit(ctx, invocation.ExternalSubmitRequest{
@@ -2072,7 +2072,7 @@ func TestApprovePlanPersistsReviewerTTLOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 120)
+	approved, err := svc.ApprovePlan(ctx, plan.PlanID, 120, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2097,7 +2097,7 @@ func TestExpiredPlanDoesNotMatchAndFlipsExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Force the pass into the past.
@@ -2141,10 +2141,10 @@ func TestPlanRevisionFlow(t *testing.T) {
 	}
 
 	// Revise requires feedback.
-	if _, err := svc.RequestPlanRevision(ctx, plan.PlanID, "  "); err == nil {
+	if _, err := svc.RequestPlanRevision(ctx, plan.PlanID, "  ", ""); err == nil {
 		t.Fatal("expected error for empty feedback")
 	}
-	revised, err := svc.RequestPlanRevision(ctx, plan.PlanID, "add a dry-run step")
+	revised, err := svc.RequestPlanRevision(ctx, plan.PlanID, "add a dry-run step", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2178,7 +2178,7 @@ func TestPlanRevisionFlow(t *testing.T) {
 	}
 
 	// Approving the revision grants the pass to the revised action set.
-	if _, err := svc.ApprovePlan(ctx, rev2.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, rev2.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := svc.Submit(ctx, invocation.ExternalSubmitRequest{Tool: "read_file", AgentID: "agent-a", Input: map[string]any{}})
@@ -2198,7 +2198,7 @@ func TestRevisionOfApprovedPlanRevokesPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2235,7 +2235,7 @@ func TestPlanRevisionGuards(t *testing.T) {
 	}
 
 	// Denied plans cannot be revised.
-	if _, err := svc.DenyPlan(ctx, plan.PlanID, "no"); err != nil {
+	if _, err := svc.DenyPlan(ctx, plan.PlanID, "no", ""); err != nil {
 		t.Fatal(err)
 	}
 	req = planSubmit("agent-a", "Bash")
@@ -2253,7 +2253,7 @@ func TestCancelPlanRevokesPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.CancelPlan(ctx, plan.PlanID); err != nil {
@@ -2276,13 +2276,13 @@ func TestExpirePlanRevokesPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ExpirePlan(ctx, plan.PlanID); err == nil {
+	if _, err := svc.ExpirePlan(ctx, plan.PlanID, ""); err == nil {
 		t.Fatal("expected an unapproved plan to be rejected")
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
-	expired, err := svc.ExpirePlan(ctx, plan.PlanID)
+	expired, err := svc.ExpirePlan(ctx, plan.PlanID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2327,7 +2327,7 @@ func TestSuccessfulFinalExternalActionCompletesPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2409,7 +2409,7 @@ func TestStatusPollVerdictGrantsPassWithoutBindingPlanStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2476,7 +2476,7 @@ func TestAdherenceBindsTheJudgedCandidateNotTheLatest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2519,7 +2519,7 @@ func TestFailedFinalExternalActionLeavesPlanApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	final, err := svc.Submit(ctx, invocation.ExternalSubmitRequest{
@@ -2550,14 +2550,14 @@ func TestPlanDecisionGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Double-decide is rejected.
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err == nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err == nil {
 		t.Fatal("expected error approving an already-approved plan")
 	}
-	if _, err := svc.DenyPlan(ctx, plan.PlanID, ""); err == nil {
+	if _, err := svc.DenyPlan(ctx, plan.PlanID, "", ""); err == nil {
 		t.Fatal("expected error denying an already-approved plan")
 	}
 	if _, err := svc.GetPlan(ctx, "plan_missing"); err != sql.ErrNoRows {
@@ -2595,7 +2595,7 @@ func TestPlanEventsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0); err != nil {
+	if _, err := svc.ApprovePlan(ctx, plan.PlanID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	events, err := svc.PlanEvents(ctx, plan.PlanID, invocation.EventListFilter{})
