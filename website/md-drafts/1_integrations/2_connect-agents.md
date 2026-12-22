@@ -424,12 +424,22 @@ In auth mode, agents must authenticate to Atryum with either an [API key](#api-k
 For local development, a [Keycloak](https://www.keycloak.org/) container is included in the repository's [Docker Compose](https://docs.docker.com/compose/) setup:
 
 ```bash
-docker compose --profile dev up -d keycloak
+export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 16)"
+docker compose --profile dev up -d keycloak keycloak-init
 ```
 
-Keycloak runs at [`localhost:8089`](http://localhost:8089). On first startup, the `keycloak-init` service provisions the `atryum` realm, client scope, and Dynamic Client Registration policies. Refer to [`keycloak/setup-realm.sh`](https://github.com/validmind/atryum/blob/main/keycloak/setup-realm.sh) for the equivalent manual setup steps.
+Keycloak has no default admin password: it refuses to start until `KEYCLOAK_ADMIN_PASSWORD` is set, in your shell or in a `.env` file next to `docker-compose.yml`. `just up` generates one into `.env` on first run and prints it once. Keycloak saves the admin account in its data volume the first time it starts, so to change the password later, remove the `keycloak_data` volume.
 
-For deployments outside local development, use your organization's identity provider (IdP) instead of the bundled Keycloak instance.
+Keycloak runs at [`localhost:8089`](http://localhost:8089); sign in to its admin console as `admin` with `KEYCLOAK_ADMIN_PASSWORD`. On first startup, the `keycloak-init` service provisions the `atryum` realm, client scope, clients, and two demo users:
+
+- **`admin`** — holds the `atryum-admin` realm role, so its tokens carry the `atryum_admin` claim and it signs in to Atryum as an admin. Its password is `KEYCLOAK_DEMO_ADMIN_PASSWORD`, or `KEYCLOAK_ADMIN_PASSWORD` when that is unset.
+- **`user`** (password `password`) — no role, so it signs in as a member.
+
+Anonymous Dynamic Client Registration is closed. OAuth MCP clients that register themselves, such as Claude Code, need it open: set `KEYCLOAK_ALLOW_ANONYMOUS_DCR=true` before starting the stack, and only on a Keycloak that nobody else can reach. Refer to [`keycloak/setup-realm.sh`](https://github.com/validmind/atryum/blob/main/keycloak/setup-realm.sh) for the equivalent manual setup steps.
+
+:::
+The bundled Keycloak is a demo identity provider and is not safe for production use: its demo users have known passwords and its tokens are long-lived. Don't copy its realm into a shared or production deployment. Use your organization's identity provider (IdP) instead.
+:::
 
 :::
 When auth mode is enabled, configure your agent to send a bearer token rather than a query-parameter agent ID. Amp, Pi, and the shared hook script read `ATRYUM_ACCESS_TOKEN`, or mint tokens with `ATRYUM_TOKEN_COMMAND`, and send the token to Atryum's agent runtime APIs.
@@ -454,7 +464,7 @@ admin_provider = "keycloak"
 admin_client_id = "atryum-admin"
 admin_scopes = "openid profile email atryum:mcp"
 admin_claim = "atryum_admin"
-admin_claim_value = true
+admin_claim_value = "atryum-admin"
 ```
 
 Multiple admin-enabled IdPs can be configured at the same time. The frontend discovers them from `/api/v1/auth/config`; with one provider it shows a sign-in screen without a provider selector, and with several it shows an identity-provider selector.
@@ -463,10 +473,10 @@ For local Keycloak, run the setup script after Keycloak is available:
 
 ```bash
 docker compose --profile dev up -d keycloak
-KC_URL=http://localhost:8089 ./keycloak/setup-realm.sh
+KC_URL=http://localhost:8089 KC_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" ./keycloak/setup-realm.sh
 ```
 
-The script provisions a public `atryum-admin` client for authorization code + PKCE, allows both local callback URLs (`http://localhost:5174/ui/auth/callback` for Vite and `http://localhost:8080/ui/auth/callback` for the embedded UI), allows the corresponding post-logout URLs (`http://localhost:5174/ui/` and `http://localhost:8080/ui/`), and adds an `atryum_admin=true` access-token claim.
+The script provisions a public `atryum-admin` client for authorization code + PKCE, allows both local callback URLs (`http://localhost:5174/ui/auth/callback` for Vite and `http://localhost:8080/ui/auth/callback` for the embedded UI), and allows the corresponding post-logout URLs (`http://localhost:5174/ui/` and `http://localhost:8080/ui/`). It creates an `atryum-admin` realm role and maps it to the `atryum_admin` access-token claim, so only users with that role, such as the demo `admin` user, get the claim (`"atryum_admin": ["atryum-admin"]`); match it with `admin_claim_value = "atryum-admin"`. Earlier versions of the script added `atryum_admin=true` to every token, which made every user who signed in an admin; re-running the script replaces that mapper, so update `admin_claim_value` in `atryum.toml` to match.
 
 For Auth0, use a dedicated **Single Page Application** client rather than a confidential backend app. Enable authorization code with PKCE, enable refresh tokens if requesting `offline_access`, add the local callback URLs above to Allowed Callback URLs, add `http://localhost:5174` plus `http://localhost:8080` to Allowed Web Origins, and add the post-logout URLs above to Allowed Logout URLs. Add the configured admin claim with a Post Login Action or your existing authorization pipeline.
 
