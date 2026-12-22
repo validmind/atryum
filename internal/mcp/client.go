@@ -1781,17 +1781,36 @@ func readRPC(reader *bufio.Reader, wantID int64) (rpcResponse, error) {
 	}
 }
 
-// lockedBuffer collects a stdio server's stderr. os/exec copies into it from
-// its own goroutine until Wait, while an error path reads it before Wait.
+// stdioStderrCap is how much of a stdio server's stderr is kept for error
+// messages. The rest is read and dropped, so a noisy server can neither grow
+// the gateway's memory nor put megabytes into a call's error.
+const stdioStderrCap = 64 << 10
+
+// stderrTruncatedNote ends the stderr text when some of it was dropped.
+const stderrTruncatedNote = "…[stderr truncated]"
+
+// lockedBuffer collects the first stdioStderrCap bytes of a stdio server's
+// stderr. os/exec copies into it from its own goroutine until Wait, while an
+// error path reads it before Wait.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	truncated bool
 }
 
+// Write keeps what fits under the cap and drops the rest, but always reports
+// the whole of p as written: an error would stop os/exec's copy and leave the
+// server blocked on a full stderr pipe.
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	keep := p
+	if room := stdioStderrCap - b.buf.Len(); len(keep) > room {
+		keep = keep[:room]
+		b.truncated = true
+	}
+	b.buf.Write(keep)
+	return len(p), nil
 }
 
 func (b *lockedBuffer) Len() int {
@@ -1800,10 +1819,16 @@ func (b *lockedBuffer) Len() int {
 	return b.buf.Len()
 }
 
+// String returns the kept stderr, ending with stderrTruncatedNote when some
+// was dropped.
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.String()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	// The cut may split a UTF-8 character.
+	return strings.ToValidUTF8(b.buf.String(), "") + "\n" + stderrTruncatedNote
 }
 
 // stdioWaitDelay bounds how long Wait waits for a stdio server's output pipes
