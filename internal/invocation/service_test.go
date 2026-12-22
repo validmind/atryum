@@ -1875,3 +1875,23 @@ func assertInvokeLifecycle(t *testing.T, service *invocation.Service, server, to
 		t.Fatal("expected event timestamp")
 	}
 }
+
+// A disabled agent is refused on Invoke and Submit whatever identity reached
+// it, before any upstream or store is touched (this service has neither).
+func TestDisabledAgentIsRefusedOnEveryEntryPoint(t *testing.T) {
+	agents := agentLookupStub{byAgentID: map[string]invocation.AgentRecord{
+		"off-cli": {ID: "off", Disabled: true},
+	}}
+	service := invocation.NewService(nil, nil, nil, nil, policy.AlwaysApproveProvider{}, 5*time.Second, nil, agents, nil, nil)
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{AgentID: "off-cli", Method: auth.IdentityMethodJWT})
+
+	if _, err := service.Invoke(ctx, invocation.CreateInvocationRequest{Server: "srv", Tool: "t", Input: map[string]any{}}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Invoke err = %v, want ErrAgentDisabled", err)
+	}
+	if _, err := service.Submit(ctx, invocation.ExternalSubmitRequest{Tool: "t", Input: map[string]any{}}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Submit err = %v, want ErrAgentDisabled", err)
+	}
+	if _, err := service.Submit(context.Background(), invocation.ExternalSubmitRequest{Tool: "t", Input: map[string]any{}, AgentID: "off-cli"}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Submit with a self-declared agent_id err = %v, want ErrAgentDisabled", err)
+	}
+}
