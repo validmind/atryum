@@ -1410,7 +1410,9 @@ func planPollPrintable(s string) bool {
 // impersonate the trusted origin), and -L/--location (curl forwards -H
 // headers — including Authorization — to every redirect target, so a
 // redirect could carry the bearer token off the trusted origin; the status
-// endpoint never redirects anyway).
+// endpoint never redirects anyway), and -v/--verbose, --trace*,
+// -i/--include and -w/--write-out (they print request or response details
+// beyond the body, and the request headers may hold expanded values).
 func planPollCurlWords(origins planOriginSet, planID string, words []planPollWord) bool {
 	if len(words) < 2 || words[0].expands || words[0].text != "curl" {
 		return false
@@ -1440,7 +1442,7 @@ func planPollCurlWords(origins planOriginSet, planID string, words []planPollWor
 			}
 			i++
 		case w.text == "--fail" || w.text == "--silent" || w.text == "--show-error" || w.text == "--compressed":
-		case len(w.text) > 1 && w.text[0] == '-' && strings.Trim(w.text[1:], "fsSv") == "" && w.text[1] != '-':
+		case len(w.text) > 1 && w.text[0] == '-' && strings.Trim(w.text[1:], "fsS") == "" && w.text[1] != '-':
 		default:
 			if urls > 0 || !planPollURLRe.MatchString(w.text) || !planPollURLMatches(origins, planID, w.text) {
 				return false

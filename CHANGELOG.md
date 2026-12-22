@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with `$NAME` (in header values only); backslashes, globs, `~`, `${...}`
     and unterminated quotes are refused;
   - curl headers must be `Name: value` (no `@file`);
+  - curl's verbose flag (`-v`, `--verbose`) is refused, as are `--trace*`,
+    `-i`/`--include` and `-w`/`--write-out`;
   - a trailing `| jq` may only select fields (`.status`, `.actions[0].tool`),
     with `-r`/`-c`/`-M` at most: no builtins such as `env` or
     `input_filename`, no `$ENV`, `@sh` formats, `-n`, `-R`, `-f`,

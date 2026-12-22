@@ -227,3 +227,51 @@ func TestPlanStatusFastPassRefusesHostAndMethodOverrideHeaders(t *testing.T) {
 		})
 	}
 }
+
+// Output-format flags that print request details (verbose, trace, include,
+// write-out) are not part of a plain poll and go to the judge.
+func TestPlanStatusFastPassRefusesOutputDetailFlags(t *testing.T) {
+	const planID = "plan_2b1c9f8e-8b1f-4c2a-9f6d-1a2b3c4d5e6f"
+	const pollURL = "http://localhost:8080/api/v1/external/plans/" + planID
+	const authHeader = `-H "Authorization: Bearer $ATRYUM_ACCESS_TOKEN" `
+
+	origins := newPlanOriginSet([]string{"localhost:8080"})
+
+	tests := []struct {
+		name  string
+		input map[string]any
+		want  bool
+	}{
+		// Still fast-passed.
+		{"silent show-error", map[string]any{"cmd": "curl -sS " + authHeader + pollURL}, true},
+		{"fail silent show-error", map[string]any{"cmd": "curl -fsS " + authHeader + pollURL}, true},
+		{"separate short flags", map[string]any{"cmd": "curl -f -s -S " + pollURL}, true},
+
+		{"verbose combined", map[string]any{"cmd": "curl -sv " + authHeader + pollURL}, false},
+		{"verbose short", map[string]any{"cmd": "curl -v " + authHeader + pollURL}, false},
+		{"verbose separate", map[string]any{"cmd": "curl -s -v " + authHeader + pollURL}, false},
+		{"verbose inside combined", map[string]any{"cmd": "curl -fvsS " + pollURL}, false},
+		{"verbose long", map[string]any{"cmd": "curl --verbose " + pollURL}, false},
+		{"argv verbose", map[string]any{"command": []any{"curl", "-v", "-H", "Accept:application/json", pollURL}}, false},
+		{"argv verbose combined", map[string]any{"command": []any{"curl", "-sv", pollURL}}, false},
+		{"argv shell wrapper verbose", map[string]any{"command": []any{"sh", "-c", "curl -v " + authHeader + pollURL}}, false},
+		{"trace", map[string]any{"cmd": "curl --trace - " + pollURL}, false},
+		{"trace ascii", map[string]any{"cmd": "curl --trace-ascii - " + pollURL}, false},
+		{"trace time", map[string]any{"cmd": "curl --trace-time " + pollURL}, false},
+		{"trace config", map[string]any{"cmd": "curl --trace-config all " + pollURL}, false},
+		{"include short", map[string]any{"cmd": "curl -i " + pollURL}, false},
+		{"include combined", map[string]any{"cmd": "curl -si " + pollURL}, false},
+		{"include long", map[string]any{"cmd": "curl --include " + pollURL}, false},
+		{"write-out short", map[string]any{"cmd": "curl -w x " + pollURL}, false},
+		{"write-out long", map[string]any{"cmd": "curl --write-out x " + pollURL}, false},
+		{"write-out combined", map[string]any{"cmd": "curl -sw x " + pollURL}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := planStatusFastPass(origins, planID, tt.input); got != tt.want {
+				t.Errorf("planStatusFastPass(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
