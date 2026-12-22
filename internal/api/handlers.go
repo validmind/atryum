@@ -5328,7 +5328,7 @@ func (h *Handler) externalInvocationDetail(w http.ResponseWriter, r *http.Reques
 			switch {
 			case err == sql.ErrNoRows:
 				status = http.StatusNotFound
-			case errors.Is(err, invocation.ErrNotOwner):
+			case errors.Is(err, invocation.ErrNotOwner), errors.Is(err, invocation.ErrNotExternal):
 				status = http.StatusForbidden
 			case errors.Is(err, invocation.ErrInvalidTransition):
 				status = http.StatusConflict

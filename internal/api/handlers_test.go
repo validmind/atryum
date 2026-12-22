@@ -2423,6 +2423,7 @@ func TestExternalInvocationPatchErrorStatusMapping(t *testing.T) {
 	}{
 		{"invalid transition maps to 409", fmt.Errorf("invocation inv_1 cannot move to completed from pending_approval: %w", invocation.ErrInvalidTransition), http.StatusConflict},
 		{"not owner maps to 403", fmt.Errorf("invocation inv_1: %w", invocation.ErrNotOwner), http.StatusForbidden},
+		{"proxied invocation maps to 403", fmt.Errorf("invocation inv_1: %w", invocation.ErrNotExternal), http.StatusForbidden},
 		{"missing invocation maps to 404", sql.ErrNoRows, http.StatusNotFound},
 		{"generic error maps to 400", fmt.Errorf("boom"), http.StatusBadRequest},
 		{"success maps to 200", nil, http.StatusOK},

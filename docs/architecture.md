@@ -246,11 +246,16 @@ stateDiagram-v2
     executing --> cancelled: PATCH cancelled
 ```
 
-The state diagram shows the supported caller contract, not enforced transitions.
-`RecordExecution` currently validates only the transition to `running`; the terminal
-reports (`completed`, `failed`, `cancelled`) are applied without checking the prior
-status, so callers must not report a terminal outcome before approval. When inbound auth supplies an agent identity, the service also checks that
-the invocation belongs to that agent. In no-auth mode, ownership cannot be verified.
+`RecordExecution` enforces these transitions (plus `pending_approval --> cancelled`, an
+executor abandoning a call that was never approved). Each report is written only if the
+invocation is still in the status it was read in, so of two reports that race, one is
+recorded and the other gets `409 Conflict`: a finished invocation (succeeded, failed,
+cancelled, denied) is never overwritten. Repeating the recorded outcome is an idempotent
+`200`. Only invocations made by `Submit` accept reports; a `PATCH` for a call the gateway
+proxied (`Invoke`, which has an upstream) gets `403 Forbidden`, since its result is the
+upstream's reply. When inbound auth supplies an agent identity, the service also checks
+that the invocation belongs to that agent (`403` otherwise). In no-auth mode, ownership
+cannot be verified.
 
 ## Managed Agents bridge
 
