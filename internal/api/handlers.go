@@ -203,6 +203,9 @@ type Handler struct {
 	operatorToken         string
 	authValidator         *auth.Validator
 	apiKeyAuth            auth.APIKeyConfig
+	// publicHTTPS: public_base_url is https, so browsers reach Atryum over
+	// HTTPS even when a proxy forwards plain HTTP without X-Forwarded-Proto.
+	publicHTTPS bool
 	// Request body limits (see SetRequestBodyLimits); zero is the default.
 	maxRequestBody    int64
 	maxAPIRequestBody int64
@@ -1100,6 +1103,23 @@ func (h *Handler) RequireOperatorToken(token string) {
 	h.operatorToken = token
 }
 
+// SetPublicBaseURL records the browser-facing URL (public_base_url). When it
+// is https, the operator cookie is always Secure, whatever scheme the request
+// reached Atryum with.
+func (h *Handler) SetPublicBaseURL(publicBaseURL string) {
+	u, err := url.Parse(strings.TrimSpace(publicBaseURL))
+	h.publicHTTPS = err == nil && strings.EqualFold(u.Scheme, "https")
+}
+
+// operatorCookieSecure reports whether the operator cookie set in answer to r
+// gets the Secure attribute: when r came over HTTPS, or public_base_url is
+// https. Plain HTTP with no https public_base_url (local development on
+// http://localhost) leaves it off, since a browser drops a Secure cookie set
+// over plain HTTP on any host but localhost.
+func (h *Handler) operatorCookieSecure(r *http.Request) bool {
+	return h.publicHTTPS || auth.RequestIsHTTPS(r)
+}
+
 // operatorTokenActive reports whether the operator token is what guards the
 // operator API (no admin auth, no debug skip, a token set).
 func (h *Handler) operatorTokenActive() bool {
@@ -1505,7 +1525,8 @@ func (h *Handler) mcpRootNotFound(w http.ResponseWriter, _ *http.Request) {
 
 // operatorTokenSession signs the browser in with the operator token (POST
 // {"token": "..."}) or out (DELETE). Signing in stores the token in an
-// HttpOnly, SameSite=Strict cookie that the operator API accepts.
+// HttpOnly, SameSite=Strict cookie, Secure over HTTPS (operatorCookieSecure),
+// that the operator API accepts.
 func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 	if !h.operatorTokenActive() {
 		writeError(w, http.StatusNotFound, "operator token sign-in is not enabled")
@@ -1525,10 +1546,10 @@ func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "invalid operator token")
 			return
 		}
-		auth.SetOperatorTokenCookie(w, r, h.operatorToken)
+		auth.SetOperatorTokenCookie(w, h.operatorToken, h.operatorCookieSecure(r))
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
-		auth.ClearOperatorTokenCookie(w, r)
+		auth.ClearOperatorTokenCookie(w, h.operatorCookieSecure(r))
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1546,7 +1567,7 @@ func (h *Handler) operatorTokenLink(next http.Handler) http.Handler {
 			return
 		}
 		if auth.OperatorTokenMatches(token, h.operatorToken) {
-			auth.SetOperatorTokenCookie(w, r, h.operatorToken)
+			auth.SetOperatorTokenCookie(w, h.operatorToken, h.operatorCookieSecure(r))
 		}
 		clean := *r.URL
 		q := clean.Query()
@@ -1700,7 +1721,7 @@ func (h *Handler) agentRules(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.buildAgentRulesResponse(r.Context(), agentID, stableAgentID, server, tool)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1792,7 +1813,7 @@ func (h *Handler) handleAtryumRulesToolCall(w http.ResponseWriter, r *http.Reque
 
 	resp, err := h.buildAgentRulesResponse(r.Context(), agentID, stableAgentID, server, tool)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	body, err := json.MarshalIndent(resp, "", "  ")
@@ -1944,7 +1965,7 @@ func (h *Handler) handleInvocation(w http.ResponseWriter, r *http.Request, serve
 	}
 	resp, err := h.svc.Invoke(r.Context(), req)
 	if err != nil {
-		writeError(w, submitErrorStatus(err), err.Error())
+		writePublicError(w, r, submitErrorStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -2015,7 +2036,7 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	case "tools/list":
 		tools, err := h.svc.ListTools(r.Context(), server)
 		if err != nil {
-			h.writeRPCError(w, req.ID, -32000, err.Error())
+			h.writePublicRPCError(w, r, req.ID, -32000, err)
 			return
 		}
 		_ = h.emitTraceEvent(r.Context(), server, "mcp.tools.list", map[string]any{"tool_count": len(tools), "request_id": requestID})
@@ -2082,7 +2103,7 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 		}
 		resp, err := h.svc.Invoke(r.Context(), toolReq)
 		if err != nil {
-			h.writeRPCError(w, req.ID, -32000, err.Error())
+			h.writePublicRPCError(w, r, req.ID, -32000, err)
 			return
 		}
 		tracePayload := map[string]any{"request_id": requestID, "status": resp.Status, "invocation_id": resp.InvocationID, "tool": params.Name}
@@ -2174,7 +2195,7 @@ func (h *Handler) handleMCPPlanSubmit(w http.ResponseWriter, r *http.Request, id
 	}
 	plan, err := h.svc.SubmitPlan(r.Context(), planReq)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	body, err := json.MarshalIndent(plan, "", "  ")
@@ -2200,7 +2221,11 @@ func (h *Handler) handleMCPPlanGet(w http.ResponseWriter, r *http.Request, id js
 	}
 	plan, err := h.svc.GetPlan(r.Context(), planID)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			h.writeRPCError(w, id, -32000, "plan not found")
+			return
+		}
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	// Match the external polling endpoint's ownership check. In authenticated
@@ -2238,7 +2263,7 @@ func (h *Handler) agentIDs(w http.ResponseWriter, r *http.Request) {
 	}
 	records, err := h.agentsRepo.ListEnabled(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	ids := agentIDsFromRecords(records)
@@ -2301,7 +2326,7 @@ func (h *Handler) invocationsByAgentID(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.List(r.Context(), filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -2330,7 +2355,7 @@ func (h *Handler) invocationsByVMCUID(w http.ResponseWriter, r *http.Request) {
 	}
 	record, err := h.agentsRepo.GetByVMCUID(r.Context(), vmCUID)
 	if err != nil {
-		if err.Error() == "sql: no rows in result set" || strings.Contains(err.Error(), "no rows") {
+		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows") {
 			writeError(w, http.StatusNotFound, "no agent record found for vm_cuid")
 			return
 		}
@@ -2592,7 +2617,7 @@ func (h *Handler) reviewInvocations(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.List(r.Context(), filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -3110,23 +3135,43 @@ func (h *Handler) operatorServerDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// oauthCallback is where an upstream MCP server's login sends the browser
+// back. It needs no credentials, so the page it shows never carries the
+// failure's detail: that is logged, and the console shows it on the server.
 func (h *Handler) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	errText := strings.TrimSpace(r.URL.Query().Get("error"))
 	resp, err := h.serverSvc.CompleteConnect(r.Context(), state, code, errText)
 	if err != nil {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`<html><body><h1>OAuth connect failed</h1><p>` + escapeHTMLString(err.Error()) + `</p><script>window.close && window.close()</script></body></html>`))
+		status, message := http.StatusBadRequest, "The sign-in could not be completed. Return to Atryum and connect again."
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			status, message = http.StatusNotFound, "This sign-in is unknown or has expired. Return to Atryum and connect again."
+		case isStoreError(err):
+			status = http.StatusInternalServerError
+		}
+		log.Printf("[mcp-auth] oauth callback failed status=%d err=%v", status, err)
+		writeOAuthCallbackPage(w, status, "OAuth connect failed", message)
+		return
+	}
+	if resp.Status == "failed" {
+		// CompleteConnect recorded why on the connect session and the
+		// server's status, where the console shows it.
+		writeOAuthCallbackPage(w, http.StatusOK, "OAuth connect failed", "Return to Atryum to see why and connect again.")
 		return
 	}
 	message := "OAuth connect completed. You can return to Atryum."
 	if resp.Message != nil {
 		message = *resp.Message
 	}
+	writeOAuthCallbackPage(w, http.StatusOK, "OAuth connect complete", message)
+}
+
+func writeOAuthCallbackPage(w http.ResponseWriter, status int, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(`<html><body><h1>OAuth connect complete</h1><p>` + escapeHTMLString(message) + `</p><script>window.close && window.close()</script></body></html>`))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`<html><body><h1>` + escapeHTMLString(title) + `</h1><p>` + escapeHTMLString(message) + `</p><script>window.close && window.close()</script></body></html>`))
 }
 
 func (h *Handler) operatorPolicy(w http.ResponseWriter, r *http.Request) {
@@ -4888,7 +4933,7 @@ func (h *Handler) externalInvocations(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.svc.Submit(r.Context(), req)
 	if err != nil {
-		writeError(w, submitErrorStatus(err), err.Error())
+		writePublicError(w, r, submitErrorStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -4922,7 +4967,7 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.CreateSession(r.Context(), req, agentID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writePublicError(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
@@ -5001,7 +5046,7 @@ func (h *Handler) externalPlans(w http.ResponseWriter, r *http.Request) {
 			// revision_of names a plan decided or cancelled meanwhile.
 			status = http.StatusConflict
 		}
-		writeError(w, status, err.Error())
+		writePublicError(w, r, status, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)
@@ -5033,11 +5078,7 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/cancel"), "/")
 		existing, err := h.svc.GetPlan(r.Context(), id)
 		if err != nil {
-			status := http.StatusBadRequest
-			if err == sql.ErrNoRows {
-				status = http.StatusNotFound
-			}
-			writeError(w, status, err.Error())
+			writeLookupError(w, r, err)
 			return
 		}
 		// 404 (not 403) on ownership mismatch so callers cannot probe for
@@ -5048,7 +5089,13 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.CancelPlan(r.Context(), id)
 		if err != nil {
-			writePlanDecisionError(w, err)
+			// A plan past cancelling (or cancelled meanwhile) is the agent's
+			// to know; a store failure is not.
+			status := http.StatusBadRequest
+			if errors.Is(err, invocation.ErrPlanConflict) {
+				status = http.StatusConflict
+			}
+			writePublicError(w, r, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5058,13 +5105,11 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// A path the route doesn't serve, such as {id}/events, is looked up as a
+	// plan ID and answered like any unknown plan.
 	plan, err := h.svc.GetPlan(r.Context(), trimmed)
 	if err != nil {
-		status := http.StatusInternalServerError
-		if err == sql.ErrNoRows {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	if !planOwnedByCaller(r, plan) {
@@ -5377,11 +5422,11 @@ func (h *Handler) externalInvocationDetail(w http.ResponseWriter, r *http.Reques
 			// non-owning caller can't distinguish "doesn't exist" from
 			// "exists but belongs to another agent" (existence would
 			// otherwise leak through the error path).
-			if err == sql.ErrNoRows || errors.Is(err, invocation.ErrNotOwner) {
-				writeError(w, http.StatusNotFound, "not found")
+			if errors.Is(err, invocation.ErrNotOwner) {
+				writeError(w, http.StatusNotFound, publicNotFoundMessage)
 				return
 			}
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeLookupError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -5397,12 +5442,12 @@ func (h *Handler) externalInvocationDetail(w http.ResponseWriter, r *http.Reques
 			switch {
 			case err == sql.ErrNoRows:
 				status = http.StatusNotFound
-			case errors.Is(err, invocation.ErrNotOwner):
+			case errors.Is(err, invocation.ErrNotOwner), errors.Is(err, invocation.ErrNotExternal):
 				status = http.StatusForbidden
 			case errors.Is(err, invocation.ErrInvalidTransition):
 				status = http.StatusConflict
 			}
-			writeError(w, status, err.Error())
+			writePublicError(w, r, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)

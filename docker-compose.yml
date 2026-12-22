@@ -25,21 +25,38 @@ services:
   # The script provisions the realm via the Admin REST API:
   # creates the realm, the "atryum:mcp" client scope (with audience mapper +
   # include-in-token-scope), the confidential "atryum" client for
-  # client_credentials grants, and tunes the anonymous DCR policies so MCP
-  # clients (Claude Code etc.) can self-register. Each step in the script
+  # client_credentials grants, the "atryum-admin" UI client, a demo admin
+  # user (realm role "atryum-admin") and a member user, and keeps anonymous
+  # Dynamic Client Registration closed unless
+  # KEYCLOAK_ALLOW_ANONYMOUS_DCR=true. Each step in the script
   # carries a code comment with the equivalent admin-UI navigation, so it
   # also serves as executable documentation of the manual setup.
   #
   # The script is idempotent — re-run it manually any time to reconcile drift:
-  #   ./keycloak/setup-realm.sh
-  # Login is admin/admin at http://localhost:8089.
+  #   KC_PASSWORD=... ./keycloak/setup-realm.sh
+  #
+  # Demo identity provider only: not safe for production use.
+  #
+  # There is no default admin password. Set KEYCLOAK_ADMIN_PASSWORD (in your
+  # shell or in .env; `just up` generates one into .env) before starting;
+  # Keycloak refuses to start without it. Log in as admin with that password
+  # at http://localhost:8089. Keycloak stores the admin account in the
+  # keycloak_data volume on first start, so changing the variable later has
+  # no effect until that volume is removed.
   keycloak:
     profiles: ["dev"]
     image: quay.io/keycloak/keycloak:26.0
-    command: ["start-dev", "--http-port=8089"]
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        if [ -z "$${KC_BOOTSTRAP_ADMIN_PASSWORD}" ] || [ "$${KC_BOOTSTRAP_ADMIN_PASSWORD}" = "admin" ]; then
+          echo "KEYCLOAK_ADMIN_PASSWORD is not set (or is \"admin\"). Set it in your shell or in .env, or run 'just up' to generate one." >&2
+          exit 1
+        fi
+        exec /opt/keycloak/bin/kc.sh start-dev --http-port=8089
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
@@ -72,8 +89,10 @@ services:
     environment:
       KC_URL: http://keycloak:8089
       KC_ADMIN: admin
-      KC_PASSWORD: admin
+      KC_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
       REALM: atryum
+      DEMO_ADMIN_PASSWORD: ${KEYCLOAK_DEMO_ADMIN_PASSWORD:-}
+      ALLOW_ANONYMOUS_DCR: ${KEYCLOAK_ALLOW_ANONYMOUS_DCR:-false}
     volumes:
       - ./keycloak/setup-realm.sh:/setup-realm.sh:ro
     command:

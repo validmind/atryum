@@ -257,14 +257,15 @@ SHORTCUT_READONLY = "true"
 # required_scope = "atryum:mcp"
 # agent_id_claim = "client_id"
 # # Optional admin UI/API auth. For local Keycloak, keycloak/setup-realm.sh
-# # provisions a public SPA client named "atryum-admin" and an access-token
-# # claim atryum_admin=true.
+# # provisions a public SPA client named "atryum-admin" and a realm role
+# # "atryum-admin"; users with that role get the access-token claim
+# # atryum_admin=["atryum-admin"]. The bundled Keycloak is a demo IdP only.
 # # admin_enabled     = true
 # # admin_provider    = "keycloak"
 # # admin_client_id   = "atryum-admin"
 # # admin_scopes      = "openid profile email atryum:mcp"
 # # admin_claim       = "atryum_admin"
-# # admin_claim_value = true
+# # admin_claim_value = "atryum-admin"
 #
 # [[auth]]
 # enabled        = true

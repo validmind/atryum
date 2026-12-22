@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/mcp"
 	"github.com/validmind/atryum/internal/netguard"
 )
@@ -356,7 +357,7 @@ func fetchProtectedResourceMetadataAt(ctx context.Context, client *http.Client, 
 		return protectedResourceMetadata{}, false
 	}
 	var payload protectedResourceMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&payload); err != nil {
 		return protectedResourceMetadata{}, false
 	}
 	return payload, len(payload.AuthorizationServers) > 0
@@ -397,7 +398,7 @@ func fetchAuthorizationServerMetadata(ctx context.Context, client *http.Client, 
 			continue
 		}
 		var payload AuthorizationServerMetadata
-		err = json.NewDecoder(resp.Body).Decode(&payload)
+		err = json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&payload)
 		status := resp.StatusCode
 		resp.Body.Close()
 		if err == nil && strings.TrimSpace(payload.AuthorizationEndpoint) != "" && strings.TrimSpace(payload.TokenEndpoint) != "" {
