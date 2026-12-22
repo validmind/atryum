@@ -61,6 +61,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ends with `…[stderr truncated]`, and the server can keep writing.
 - On stdio, Atryum takes only the reply whose id matches the request it sent;
   replies for other ids are skipped.
+- Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
+  token exchange and refresh used to log the token endpoint's raw reply,
+  access and refresh tokens included; they now log the status, reply size,
+  token type, expiry, scope, which tokens came back, and the OAuth `error`
+  code of a failed reply. Other debug lines are masked on a best-effort
+  basis: every MCP debug line (and the OAuth discovery and registration
+  lines, and the AI evaluation line that logs a session's earlier tool
+  calls) masks values in common credential shapes: JSON fields, parameters
+  and `Header: value` lines named like a token, secret, password or API key,
+  and the value after `Bearer` or `Basic`, so an upstream error that echoes
+  a header back doesn't reach the log. Upstream URLs are logged without a
+  user-info password or secret-named query values (`api_key=`,
+  `X-Amz-Signature=`), and stdio arguments without the value of a
+  secret-named flag (`--api-key ...`, `--token=...`). Only the first 4 KB of
+  an upstream reply is read for a debug line. Debug output can still contain
+  tool inputs and outputs, so turn it on only while troubleshooting and treat
+  its logs as sensitive.
 - A stdio MCP server no longer gets Atryum's whole environment (pentest
   finding GEM-ATR-06). Before, every stdio server process inherited Atryum's
   environment, including the operator token, backend and Anthropic keys and
@@ -172,7 +189,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_grant`); `error_description` and other text are left out. When
   the endpoint can't be reached or answers with something that isn't HTTP,
   the error says only that it couldn't reach the registration or token
-  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the full reply on the server.
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the reply on the server
+  (credentials masked; for a token reply, only its metadata).
 - Request bodies have a size limit. Before, Atryum read and decoded a request
   body of any size, so one oversized MCP or API request could exhaust the
   gateway's memory and take it down for every agent and reviewer. A body over

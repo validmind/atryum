@@ -977,7 +977,9 @@ func debugf(format string, args ...any) {
 	if !debugEnabled() {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	// The session context and tool inputs can hold a credential an agent
+	// passed earlier in the session; mask it in the whole line.
+	log.Print("[mcp] " + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
 
 func debugEnabled() bool {

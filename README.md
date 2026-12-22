@@ -284,6 +284,8 @@ Or in TOML:
 skip_verify = true
 ```
 
+OAuth token replies are never logged: the debug line shows only metadata (status, size, token type, expiry, scope). Other debug lines are masked on a best-effort basis: common token, secret, API key and `Authorization` shapes in upstream replies, URLs, stdio arguments and logged session history are shown as `[redacted]`. Debug output can still contain tool inputs and outputs, so turn `ATRYUM_MCP_DEBUG` on only while troubleshooting and treat its logs as sensitive.
+
 When `skip_verify` is on, no bearer is required, no claims are parsed, and no agent identity is set on the request. Local debugging only — do not enable in shared environments.
 
 ## Server connection management

@@ -180,7 +180,7 @@ func registerOAuthClient(ctx context.Context, rule netguard.Rule, trustedHost st
 		// admin: the endpoint may be an internal address on the registered
 		// host, and echoing its reply would make this a read primitive.
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		debugf("dcr registration error status=%d body=%q", resp.StatusCode, bodyBytes)
+		debugf("dcr registration error status=%d body=%s", resp.StatusCode, mcp.TruncateForLog(bodyBytes, 600))
 		if code := mcp.OAuthErrorCode(bodyBytes); code != "" {
 			return dynamicClientRegistrationResponse{}, fmt.Errorf("registration endpoint returned status %d: %s", resp.StatusCode, code)
 		}
