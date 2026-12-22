@@ -44,6 +44,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Disabling an agent now stops it however it connects. Before, only its `atr_`
+  API keys were refused: an IdP token, a self-declared agent ID or a Claude
+  Managed Agent bound to the agent kept making tool calls and submitting plans.
+  Invoke, Submit and SubmitPlan now refuse a disabled agent with `403`, and so
+  does the MCP proxy for the methods it forwards to the upstream as they are.
+- A key an admin issued for an agent they don't belong to stops working when
+  the admin is made a member, whether on the Users page or by their identity
+  provider at sign-in. Key resolution now checks that the key's creator is
+  still an admin or a member of the key's agent, which also covers a user
+  disable or member removal whose key revocation failed part-way. The check
+  applies only to users Atryum's own sign-in created: an embedding program
+  that writes `users` rows itself (such as Agent Authority) keeps its keys
+  working, and `agent_members` is not read for them.
 - Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
   token exchange and refresh used to log the token endpoint's raw reply,
   access and refresh tokens included; they now log the status, reply size,

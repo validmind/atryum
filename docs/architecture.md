@@ -438,7 +438,12 @@ Inbound and upstream authentication are separate trust boundaries:
 
 - Agent runtime auth accepts two bearer shapes. A token starting with `atr_` is an
   Atryum API key: it is hashed and resolved against `api_keys` (joined to the creator's
-  `users.disabled_at`), and identifies the agent as the `agents.id` the key points at.
+  `users.disabled_at`, and, for a creator Atryum's own login provisioned
+  (`users.last_login_at` set), requiring them to still be an admin or a member of the
+  key's agent), and identifies the agent as the `agents.id` the key points at. Users rows
+  an embedder writes itself have no `last_login_at`; their keys skip the role and
+  membership check, and `agent_members` is read in a separate statement only when the
+  check applies, so an embedder's database role needs no privileges on it.
   Any other bearer is an IdP JWT whose configured agent identity claim is used. Either
   way the invocation service receives the same trusted identity for rule targeting and
   ownership checks, and records the issuer, method (`jwt`, `api_key`, or `no_auth` for a
@@ -451,7 +456,16 @@ Inbound and upstream authentication are separate trust boundaries:
   the configured admin claim is present, member otherwise). Authorization is decided per
   route through `authz.Authorizer`: legacy operator routes require admin; agents, their
   keys and members are authorized by membership. Disabling a user revokes the keys they
-  issued; removing a member revokes their keys on that agent.
+  issued; removing a member revokes their keys on that agent. Because key resolution
+  re-checks the creator's role and membership, a demoted admin's cross-agent keys stop
+  at once and a cascade that fails part-way leaves no key usable.
+- A disabled agent (`agents.enabled = false`) is refused by the invocation service on
+  Invoke, Submit and SubmitPlan for every identity that resolves to it (key, JWT,
+  self-declared ID, Managed Agent binding) with `invocation.ErrAgentDisabled` (HTTP 403).
+  The MCP proxy refuses the methods it forwards to the upstream as they are (anything but
+  `initialize`, `tools/list` and `tools/call`) the same way.
+  The default-agent fallback is not consulted, so disabling the default agent doesn't
+  refuse unregistered callers.
 - The open core owns authentication and this minimal identity model. Embedding programs
   layer richer roles and groups on top by replacing the `Authorizer`
   (`pkg/atryum.WithAuthorizer`), mounting routes behind the operator auth chain
