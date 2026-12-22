@@ -225,6 +225,11 @@ type invocationRepo interface {
 	Create(ctx context.Context, inv Invocation) error
 	UpdateResult(ctx context.Context, inv Invocation) error
 	UpdateResultFrom(ctx context.Context, inv Invocation, from Status) (bool, error)
+	// ClaimPlanStep reserves inv's plan step for inv, or returns an error
+	// wrapping ErrPlanStepTaken when another invocation holds it.
+	ClaimPlanStep(ctx context.Context, inv Invocation) error
+	// HighestClaimedPlanStep returns the highest step claimed for planID.
+	HighestClaimedPlanStep(ctx context.Context, planID string) (int, bool, error)
 	UpdateSummary(ctx context.Context, id string, summary string) error
 	Get(ctx context.Context, id string) (Invocation, error)
 	GetByIdempotencyKey(ctx context.Context, agentID, key string) (Invocation, error)
@@ -503,7 +508,7 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 			planPayload["disposition"] = "plan_approved"
 			inv.Status = StatusExecuting
 			inv.Approval = newApproval("plan_approved", reason, confidence)
-			if err := s.commit(ctx, inv, s.invocations.UpdateResult,
+			err := s.commit(ctx, inv, s.claimPlanStep(s.invocations.UpdateResult),
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
 				Event{
 					InvocationID: inv.InvocationID,
@@ -514,22 +519,19 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 						"auto_approved": true, "auto_reason": reason, "plan_id": planID,
 					}),
 					CreatedAt: time.Now().UTC(),
-				}); err != nil {
+				})
+			if errors.Is(err, ErrPlanStepTaken) {
+				// Another call claimed this step after the order check: refuse
+				// this one; the upstream is not called.
+				return s.denyPlanStepProxied(ctx, inv, planPayload, planStepRanReason(*inv.PlanStepIndex), nil, now), nil
+			}
+			if err != nil {
 				return InvocationResponse{}, err
 			}
 			return s.finishExecution(ctx, inv, upstream, req)
 
 		case planGateDeny:
-			planPayload["disposition"] = "plan_denied"
-			completed := time.Now().UTC()
-			inv.Status = StatusDenied
-			inv.CompletedAt = &completed
-			inv.Approval = newApproval("plan_denied", reason, confidence)
-			inv.Error = deniedError("Tool call denied by the approved plan.", reason, nil)
-			s.commitOrLog(context.WithoutCancel(ctx), inv, s.invocations.UpdateResult,
-				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
-				Event{InvocationID: inv.InvocationID, EventType: "invocation.denied", Payload: mustJSON(map[string]any{"plan_id": planID, "reason": reason, "confidence": confidence}), CreatedAt: completed})
-			return s.toResponse(inv), nil
+			return s.denyPlanStepProxied(ctx, inv, planPayload, reason, confidence, now), nil
 
 		default: // planGateHuman: adherence unverifiable — straight to a human.
 			planPayload["disposition"] = "plan_escalated"
@@ -1518,7 +1520,9 @@ var ErrNotPending = errors.New("invocation is not pending approval")
 // with an optional reason. The decision is compare-and-set on the row, writes
 // its event and calls the event hook in one transaction, which is the
 // caller's when ctx carries one (store.WithTx). A call that is no longer
-// pending returns an error wrapping ErrNotPending.
+// pending returns an error wrapping ErrNotPending; approving a call held on a
+// plan step that another call has since run returns one wrapping
+// ErrPlanStepTaken, and records nothing.
 //
 // With the caller's transaction:
 //   - On any error, roll the transaction back. Committing after an error can
@@ -1562,7 +1566,9 @@ func (s *Service) resolvePending(ctx context.Context, invocationID string, appro
 		if message != "" {
 			approvedPayload["message"] = message
 		}
-		return s.commit(ctx, inv, s.updateFrom(StatusPendingApproval), Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(approvedPayload), CreatedAt: now})
+		// A call held on a plan step runs that step: it is claimed with the
+		// approval, and refused (ErrPlanStepTaken) when another call has run it.
+		return s.commit(ctx, inv, s.claimPlanStep(s.updateFrom(StatusPendingApproval)), Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(approvedPayload), CreatedAt: now})
 	}
 	inv.Status = StatusDenied
 	inv.CompletedAt = &now
@@ -1794,10 +1800,17 @@ func (s *Service) decideSubmit(ctx context.Context, inv Invocation, req External
 			inv.Status = StatusApproved
 			inv.Approval = newApproval("plan_approved", reason, confidence)
 			planPayload["disposition"] = "plan_approved"
-			resp, _, err := s.recordDecision(ctx, inv,
+			resp, _, err := s.recordDecisionWith(ctx, inv, s.claimPlanStep(s.updateFrom(StatusReceived)),
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(map[string]any{"plan_id": planID, "auto_approved": true, "auto_reason": reason}), CreatedAt: time.Now().UTC()})
-			return resp, err
+			if !errors.Is(err, ErrPlanStepTaken) {
+				return resp, err
+			}
+			// Another call claimed this step after the order check: refuse
+			// this one.
+			reason, confidence = planStepRanReason(*inv.PlanStepIndex), nil
+			planPayload["disposition_reason"] = reason
+			fallthrough
 
 		case planGateDeny:
 			completed := time.Now().UTC()
@@ -2423,4 +2436,24 @@ func normalizedLimit(limit uint64, fallback uint64) uint64 {
 		return fallback
 	}
 	return limit
+}
+
+// denyPlanStepProxied records a proxied call the approved plan refuses, with
+// planPayload (the received event's payload) and reason.
+func (s *Service) denyPlanStepProxied(ctx context.Context, inv Invocation, planPayload map[string]any, reason string, conf *float64, received time.Time) InvocationResponse {
+	planID := ""
+	if inv.PlanID != nil {
+		planID = *inv.PlanID
+	}
+	planPayload["disposition"] = "plan_denied"
+	planPayload["disposition_reason"] = reason
+	completed := time.Now().UTC()
+	inv.Status = StatusDenied
+	inv.CompletedAt = &completed
+	inv.Approval = newApproval("plan_denied", reason, conf)
+	inv.Error = deniedError("Tool call denied by the approved plan.", reason, nil)
+	s.commitOrLog(context.WithoutCancel(ctx), inv, s.invocations.UpdateResult,
+		Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: received},
+		Event{InvocationID: inv.InvocationID, EventType: "invocation.denied", Payload: mustJSON(map[string]any{"plan_id": planID, "reason": reason, "confidence": conf}), CreatedAt: completed})
+	return s.toResponse(inv)
 }
