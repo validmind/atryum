@@ -111,10 +111,12 @@ Only tool calls and a few housekeeping messages reach the upstream server. Atryu
 | --- | --- |
 | `tools/call` | Evaluates it against your rules, then forwards it if allowed. |
 | `ping`, `notifications/cancelled`, `notifications/progress`, `notifications/roots/list_changed` | Forwards it. These read no upstream data and run nothing. |
-| `resources/*`, `prompts/*`, `completion/complete`, `logging/setLevel`, `tasks/*`, or any other request | Returns JSON-RPC error `-32601` (method not found) without contacting the upstream. |
+| Any `resources/` or `prompts/` method, `completion/complete`, `logging/setLevel`, any `tasks/` method, or any other request | Returns JSON-RPC error `-32601` (method not found) without contacting the upstream. |
 | Any other notification, or a response to a server request | Accepts it (`202`) and drops it. |
 
 Resources and prompts can return upstream content that no rule has reviewed, so Atryum doesn't proxy them. Atryum's `initialize` result offers only tools, so MCP clients don't request resources or prompts through it.
+
+If the upstream can't take a `ping` (a stdio server, or one Atryum can't reach), Atryum answers it itself. A disabled agent gets `403` for all of these, as it does for its tool calls.
 
 ## Add OAuth-protected MCP servers
 
