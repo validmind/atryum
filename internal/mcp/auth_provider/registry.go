@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 type Registry struct {
@@ -17,13 +18,20 @@ type Registry struct {
 // configured OAuth client setups, which in turn come before the catch-all
 // discovery dispatcher.
 func NewRegistry() *Registry {
+	return NewRegistryFor(netguard.RegisteredHost)
+}
+
+// NewRegistryFor is NewRegistry whose discovery and client registration
+// connections follow network (netguard). Pass the rule of the mcp.Client
+// that exchanges and refreshes the tokens (Client.Network).
+func NewRegistryFor(network netguard.Rule) *Registry {
 	return &Registry{providers: []Provider{
 		BearerTokenProvider{},
 		CustomHeaderProvider{},
 		OAuthClientSecretProvider{},
 		OAuthPKCEProvider{},
-		OAuthDynamicClientProvider{},
-		OAuthMetadataProvider{},
+		OAuthDynamicClientProvider{Network: network},
+		OAuthMetadataProvider{Network: network},
 	}}
 }
 
