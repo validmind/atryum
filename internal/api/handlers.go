@@ -2831,6 +2831,20 @@ func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id st
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// writePlanDecisionError answers a failed plan decision or cancellation: a
+// plan that another request decided, cancelled, revised or expired first is
+// 409 Conflict, a missing plan 404, anything else 400 as before.
+func writePlanDecisionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, invocation.ErrPlanConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, err.Error())
+	}
+}
+
 // writeDecisionError answers a failed review decision: a call that is not
 // pending any more or does not exist is the caller's 400, as before; anything
 // else (a store or transaction failure, such as a Postgres serialization
@@ -2838,6 +2852,11 @@ func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id st
 func writeDecisionError(w http.ResponseWriter, id string, err error) {
 	if errors.Is(err, invocation.ErrNotPending) || errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, invocation.ErrPlanStepTaken) {
+		// The call is held on a plan step another call has since run.
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	log.Printf("review decision on %s: %v", id, err)
@@ -5023,6 +5042,10 @@ func (h *Handler) externalPlans(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, invocation.ErrAgentDisabled) {
 			status = http.StatusForbidden
 		}
+		if errors.Is(err, invocation.ErrPlanConflict) {
+			// revision_of names a plan decided or cancelled meanwhile.
+			status = http.StatusConflict
+		}
 		writePublicError(w, r, status, err)
 		return
 	}
@@ -5066,9 +5089,13 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.CancelPlan(r.Context(), id)
 		if err != nil {
-			// A plan past cancelling is the agent's to know; a store
-			// failure is not.
-			writePublicError(w, r, http.StatusBadRequest, err)
+			// A plan past cancelling (or cancelled meanwhile) is the agent's
+			// to know; a store failure is not.
+			status := http.StatusBadRequest
+			if errors.Is(err, invocation.ErrPlanConflict) {
+				status = http.StatusConflict
+			}
+			writePublicError(w, r, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5189,7 +5216,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5207,7 +5234,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5229,7 +5256,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.RequestPlanRevision(r.Context(), id, req.Feedback, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5247,7 +5274,7 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.ExpirePlan(r.Context(), id, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)

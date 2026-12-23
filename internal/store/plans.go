@@ -4,16 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/validmind/atryum/internal/invocation"
 )
 
 // PlansRepo persists agent-submitted plans. It returns invocation-layer
 // domain types directly (same pattern as InvocationRepo) to avoid an
-// import cycle.
+// import cycle. Create, Update, UpdateFrom and Get join the transaction ctx
+// carries (see WithTx).
 type PlansRepo struct {
 	db *sql.DB
 	sb sq.StatementBuilderType
@@ -50,32 +53,18 @@ func (r *PlansRepo) Create(ctx context.Context, p invocation.Plan) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, query, args...)
+	_, err = conn(ctx, r.db).ExecContext(ctx, query, args...)
 	return err
 }
 
 // Update persists the mutable review fields of a plan: status, approval,
 // feedback, matched rule, TTL, expiry, and decision time.
 func (r *PlansRepo) Update(ctx context.Context, p invocation.Plan) error {
-	_, approvalJSON, err := encodePlanJSON(p)
+	query, args, err := r.update(p)
 	if err != nil {
 		return err
 	}
-	query, args, err := r.sb.Update("plans").
-		Set("status", p.Status).
-		Set("approval_json", approvalJSON).
-		Set("matched_rule_id", p.MatchedRuleID).
-		Set("feedback", p.Feedback).
-		Set("ttl_seconds", p.TTLSeconds).
-		Set("expires_at", p.ExpiresAt).
-		Set("decided_at", p.DecidedAt).
-		Set("updated_at", time.Now().UTC()).
-		Where(sq.Eq{"plan_id": p.PlanID}).
-		ToSql()
-	if err != nil {
-		return err
-	}
-	result, err := r.db.ExecContext(ctx, query, args...)
+	result, err := conn(ctx, r.db).ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -86,6 +75,49 @@ func (r *PlansRepo) Update(ctx context.Context, p invocation.Plan) error {
 	return err
 }
 
+// UpdateFrom is Update only while the plan is still in status from; it
+// reports whether the row was updated, so two decisions on one plan cannot
+// both be written.
+func (r *PlansRepo) UpdateFrom(ctx context.Context, p invocation.Plan, from invocation.PlanStatus) (bool, error) {
+	query, args, err := r.update(p, sq.Eq{"status": from})
+	if err != nil {
+		return false, err
+	}
+	res, err := conn(ctx, r.db).ExecContext(ctx, query, args...)
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "40001" {
+		// A REPEATABLE READ or SERIALIZABLE transaction lost the race to
+		// another writer of this row: it is no longer in status from. The
+		// transaction is aborted, so the caller must roll back.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n == 1, err
+}
+
+func (r *PlansRepo) update(p invocation.Plan, where ...sq.Sqlizer) (string, []any, error) {
+	_, approvalJSON, err := encodePlanJSON(p)
+	if err != nil {
+		return "", nil, err
+	}
+	b := r.sb.Update("plans").
+		Set("status", p.Status).
+		Set("approval_json", approvalJSON).
+		Set("matched_rule_id", p.MatchedRuleID).
+		Set("feedback", p.Feedback).
+		Set("ttl_seconds", p.TTLSeconds).
+		Set("expires_at", p.ExpiresAt).
+		Set("decided_at", p.DecidedAt).
+		Set("updated_at", time.Now().UTC()).
+		Where(sq.Eq{"plan_id": p.PlanID})
+	for _, w := range where {
+		b = b.Where(w)
+	}
+	return b.ToSql()
+}
+
 func (r *PlansRepo) Get(ctx context.Context, id string) (invocation.Plan, error) {
 	query, args, err := r.sb.Select(planColumns...).
 		From("plans").
@@ -94,7 +126,7 @@ func (r *PlansRepo) Get(ctx context.Context, id string) (invocation.Plan, error)
 	if err != nil {
 		return invocation.Plan{}, err
 	}
-	return scanPlan(r.db.QueryRowContext(ctx, query, args...))
+	return scanPlan(conn(ctx, r.db).QueryRowContext(ctx, query, args...))
 }
 
 func (r *PlansRepo) List(ctx context.Context, filter invocation.PlanListFilter) ([]invocation.Plan, int, error) {
@@ -261,7 +293,8 @@ func encodePlanJSON(p invocation.Plan) (actionsJSON string, approvalJSON any, er
 	return string(b), approvalJSON, nil
 }
 
-// PlanEventsRepo persists the append-only plan lifecycle event log.
+// PlanEventsRepo persists the append-only plan lifecycle event log. Create
+// joins the transaction ctx carries (see WithTx).
 type PlanEventsRepo struct {
 	db *sql.DB
 	sb sq.StatementBuilderType
@@ -283,7 +316,7 @@ func (r *PlanEventsRepo) Create(ctx context.Context, evt invocation.PlanEvent) e
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, query, args...)
+	_, err = conn(ctx, r.db).ExecContext(ctx, query, args...)
 	return err
 }
 

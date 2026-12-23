@@ -240,7 +240,13 @@ func (s *Service) stranded(inv Invocation) bool {
 // events and hook calls with it, rolls back. It returns the response for
 // the decision recorded, and whether it was this one.
 func (s *Service) recordDecision(ctx context.Context, inv Invocation, evts ...Event) (InvocationResponse, bool, error) {
-	err := s.commit(ctx, inv, s.updateFrom(StatusReceived), evts...)
+	return s.recordDecisionWith(ctx, inv, s.updateFrom(StatusReceived), evts...)
+}
+
+// recordDecisionWith is recordDecision writing inv with write, which must
+// write only while the row is still received (it wraps updateFrom).
+func (s *Service) recordDecisionWith(ctx context.Context, inv Invocation, write func(context.Context, Invocation) error, evts ...Event) (InvocationResponse, bool, error) {
+	err := s.commit(ctx, inv, write, evts...)
 	if errors.Is(err, ErrInvalidTransition) {
 		cur, getErr := s.invocations.Get(ctx, inv.InvocationID)
 		if getErr != nil {

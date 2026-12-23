@@ -324,6 +324,21 @@ to it is written in one transaction with its `invocation_events` row, so state
 and history cannot disagree; an embedding program's event hook
 (`pkg/atryum.WithEventHook`) runs inside that same transaction.
 
+Plans follow the same rule. Every plan status change (a reviewer's approve,
+deny or revise, an agent's cancel, a revision superseding its parent, expiry
+and completion) is written only while the plan is still in the status it was
+read in, together with its `plan_events` row. Of two changes that race, one is
+recorded; the other writes nothing and the API answers `409 Conflict`
+(`invocation.ErrPlanConflict`). Each declared plan step runs at most once: the
+call that runs a step claims it (`invocations.plan_step_claim`, unique per
+plan and step) in the transaction that approves it, before the tool runs. A
+call for a step that has already run, or for an earlier step than one that
+has, is refused without asking the adherence judge, and a second call that
+races for the same step is refused when it tries to claim it. A person
+approving a held call for a step another call has since run gets
+`409 Conflict` (`invocation.ErrPlanStepTaken`). A step that failed counts as
+run: retrying it needs a revised plan.
+
 ## Embedding
 
 `pkg/atryum` runs this server as a library. Besides extra routes, migrations and

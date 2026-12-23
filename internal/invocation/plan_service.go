@@ -2,7 +2,9 @@ package invocation
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	neturl "net/url"
@@ -20,9 +22,22 @@ const (
 	planMaxTTLSeconds     = 86400
 )
 
+// ErrPlanConflict is returned when a plan decision or change finds the plan
+// no longer in the status it requires: another decision, a cancellation, a
+// revision or an expiry got there first. Nothing is written.
+var ErrPlanConflict = errors.New("plan was changed by another request")
+
+// ErrPlanStepTaken is returned when a call would run a plan step that
+// another call has already run (or been approved to run). Each declared
+// step runs at most once.
+var ErrPlanStepTaken = errors.New("plan step has already run")
+
 type planRepo interface {
 	Create(ctx context.Context, p Plan) error
-	Update(ctx context.Context, p Plan) error
+	// UpdateFrom writes p's review fields only while the plan is still in
+	// status from; it reports whether it wrote. Every status change goes
+	// through it (see transitionPlan), never an unconditional write.
+	UpdateFrom(ctx context.Context, p Plan, from PlanStatus) (bool, error)
 	Get(ctx context.Context, id string) (Plan, error)
 	List(ctx context.Context, filter PlanListFilter) ([]Plan, int, error)
 	ListActiveByAgent(ctx context.Context, agentIDs []string) ([]Plan, error)
@@ -56,15 +71,28 @@ func (s *Service) plansEnabled() bool { return s.plans != nil }
 // matches no rule simply defaults to human review.
 func (s *Service) PlansEnabled() bool { return s.plansEnabled() }
 
-func (s *Service) recordPlanEvent(ctx context.Context, planID, eventType string, payload map[string]any) {
-	if s.planEvents == nil {
-		return
-	}
-	_ = s.planEvents.Create(ctx, PlanEvent{
-		PlanID:    planID,
-		EventType: eventType,
-		Payload:   mustJSON(payload),
-		CreatedAt: time.Now().UTC(),
+// transitionPlan writes plan (already in its new status) only while its row
+// is still in status from, and appends its lifecycle event, in one
+// transaction. A plan no longer in status from writes nothing and returns
+// an error wrapping ErrPlanConflict.
+func (s *Service) transitionPlan(ctx context.Context, plan Plan, from PlanStatus, eventType string, payload map[string]any) error {
+	return s.runTx(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		ok, err := s.plans.UpdateFrom(ctx, plan, from)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("plan %s is no longer %s: %w", plan.PlanID, from, ErrPlanConflict)
+		}
+		if s.planEvents == nil {
+			return nil
+		}
+		return s.planEvents.Create(ctx, PlanEvent{
+			PlanID:    plan.PlanID,
+			EventType: eventType,
+			Payload:   mustJSON(payload),
+			CreatedAt: time.Now().UTC(),
+		})
 	})
 }
 
@@ -176,9 +204,6 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 		v := req.ClientVersion
 		plan.ClientVersion = &v
 	}
-	if err := s.plans.Create(ctx, plan); err != nil {
-		return Plan{}, err
-	}
 	receivedPayload := map[string]any{
 		"goal": plan.Goal, "source": source, "agent_id": agentID,
 		"actions": plan.Actions, "revision": plan.Revision,
@@ -186,20 +211,37 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 	if plan.ParentPlanID != nil {
 		receivedPayload["parent_plan_id"] = *plan.ParentPlanID
 	}
-	s.recordPlanEvent(ctx, plan.PlanID, "plan.received", receivedPayload)
-
-	// Supersede the parent only after the revision exists: submitting a
-	// revision of an approved plan revokes the old pass.
-	if parent != nil {
-		parent.Status = PlanStatusSuperseded
-		if err := s.plans.Update(ctx, *parent); err != nil {
-			slog.Warn("plan revision: could not supersede parent plan", "parent_plan_id", parent.PlanID, "error", err)
-		} else {
-			s.recordPlanEvent(ctx, parent.PlanID, "plan.superseded", map[string]any{"superseded_by": plan.PlanID})
+	// The revision and its parent's superseding commit together: submitting
+	// a revision of an approved plan revokes the old pass, and a parent
+	// decided or cancelled since it was read fails the submission instead of
+	// being overwritten.
+	err := s.runTx(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		if err := s.plans.Create(ctx, plan); err != nil {
+			return err
 		}
+		if s.planEvents != nil {
+			if err := s.planEvents.Create(ctx, PlanEvent{PlanID: plan.PlanID, EventType: "plan.received", Payload: mustJSON(receivedPayload), CreatedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+		}
+		if parent == nil {
+			return nil
+		}
+		from := parent.Status
+		parent.Status = PlanStatusSuperseded
+		return s.transitionPlan(ctx, *parent, from, "plan.superseded", map[string]any{"superseded_by": plan.PlanID})
+	})
+	if err != nil {
+		return Plan{}, err
 	}
 
-	return s.evaluatePlanRules(ctx, plan, req.ChatContext)
+	evaluated, err := s.evaluatePlanRules(ctx, plan, req.ChatContext)
+	if errors.Is(err, ErrPlanConflict) {
+		// Cancelled (or otherwise changed) while it was being evaluated:
+		// that change stands.
+		return s.plans.Get(ctx, plan.PlanID)
+	}
+	return evaluated, err
 }
 
 // evaluatePlanRules applies the ordinary invocation rules to every declared
@@ -455,7 +497,13 @@ type planAIEvaluationResult struct {
 
 // finalizePlanDecision persists a plan's evaluated status and emits the
 // matching lifecycle event.
+//
+// It is compare-and-set: the plan is written only while it is still in the
+// status it had when read (plan.Status on entry), in one transaction with its
+// event, so two decisions cannot both be recorded. The loser gets an error
+// wrapping ErrPlanConflict.
 func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status PlanStatus, approval *Approval, feedback string, actorID string) (Plan, error) {
+	from := plan.Status
 	now := time.Now().UTC()
 	plan.Status = status
 	plan.Approval = approval
@@ -467,9 +515,6 @@ func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status Pl
 		plan.DecidedAt = &now
 	case PlanStatusDenied, PlanStatusNeedsRevision, PlanStatusCancelled:
 		plan.DecidedAt = &now
-	}
-	if err := s.plans.Update(ctx, plan); err != nil {
-		return Plan{}, err
 	}
 	payload := map[string]any{"status": string(status)}
 	if approval != nil {
@@ -490,7 +535,9 @@ func (s *Service) finalizePlanDecision(ctx context.Context, plan Plan, status Pl
 	if plan.ExpiresAt != nil {
 		payload["expires_at"] = plan.ExpiresAt.Format(time.RFC3339)
 	}
-	s.recordPlanEvent(ctx, plan.PlanID, "plan."+planEventSuffix(status), payload)
+	if err := s.transitionPlan(ctx, plan, from, "plan."+planEventSuffix(status), payload); err != nil {
+		return Plan{}, err
+	}
 	return plan, nil
 }
 
@@ -521,11 +568,17 @@ func (s *Service) expireIfStale(ctx context.Context, plan Plan) Plan {
 		return plan
 	}
 	plan.Status = PlanStatusExpired
-	if err := s.plans.Update(ctx, plan); err != nil {
-		slog.Warn("could not mark plan expired", "plan_id", plan.PlanID, "error", err)
+	err := s.transitionPlan(ctx, plan, PlanStatusApproved, "plan.expired", map[string]any{"expired_at": plan.ExpiresAt.Format(time.RFC3339)})
+	if errors.Is(err, ErrPlanConflict) {
+		// Another request expired, cancelled or completed it first.
+		if cur, getErr := s.plans.Get(ctx, plan.PlanID); getErr == nil {
+			return cur
+		}
 		return plan
 	}
-	s.recordPlanEvent(ctx, plan.PlanID, "plan.expired", map[string]any{"expired_at": plan.ExpiresAt.Format(time.RFC3339)})
+	if err != nil {
+		slog.Warn("could not mark plan expired", "plan_id", plan.PlanID, "error", err)
+	}
 	return plan
 }
 
@@ -552,14 +605,12 @@ func (s *Service) completePlanAfterSuccessfulFinalAction(ctx context.Context, in
 	// at the same timestamp used for the completion event so the UI does not
 	// continue showing the original future TTL.
 	plan.ExpiresAt = &completedAt
-	if err := s.plans.Update(ctx, plan); err != nil {
-		slog.Warn("could not complete plan after final action", "plan_id", plan.PlanID, "invocation_id", inv.InvocationID, "error", err)
-		return
-	}
-	s.recordPlanEvent(ctx, plan.PlanID, "plan.completed", map[string]any{
+	if err := s.transitionPlan(ctx, plan, PlanStatusApproved, "plan.completed", map[string]any{
 		"completed_at":  completedAt.Format(time.RFC3339),
 		"invocation_id": inv.InvocationID,
-	})
+	}); err != nil {
+		slog.Warn("could not complete plan after final action", "plan_id", plan.PlanID, "invocation_id", inv.InvocationID, "error", err)
+	}
 }
 
 func (s *Service) ListPlans(ctx context.Context, filter PlanListFilter) (PlanListResponse, error) {
@@ -609,7 +660,7 @@ func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int, ac
 		return Plan{}, err
 	}
 	if plan.Status != PlanStatusPendingApproval {
-		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s)", id, plan.Status)
+		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s): %w", id, plan.Status, ErrPlanConflict)
 	}
 	requestedTTL := plan.TTLSeconds
 	if ttlSeconds > 0 {
@@ -630,7 +681,7 @@ func (s *Service) DenyPlan(ctx context.Context, id string, message string, actor
 		return Plan{}, err
 	}
 	if plan.Status != PlanStatusPendingApproval {
-		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s)", id, plan.Status)
+		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s): %w", id, plan.Status, ErrPlanConflict)
 	}
 	reason := "human"
 	if message != "" {
@@ -654,7 +705,7 @@ func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback s
 		return Plan{}, err
 	}
 	if plan.Status != PlanStatusPendingApproval {
-		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s)", id, plan.Status)
+		return Plan{}, fmt.Errorf("plan %s is not pending approval (status=%s): %w", id, plan.Status, ErrPlanConflict)
 	}
 	approval := &Approval{Status: "revise_requested", Reason: stringPtr("human"), ActorID: stringPtrIfNotEmpty(actorID)}
 	return s.finalizePlanDecision(ctx, plan, PlanStatusNeedsRevision, approval, feedback, actorID)
@@ -671,7 +722,7 @@ func (s *Service) ExpirePlan(ctx context.Context, id string, actorID string) (Pl
 		return Plan{}, err
 	}
 	if plan.Status != PlanStatusApproved {
-		return Plan{}, fmt.Errorf("plan %s cannot be expired from status %s", id, plan.Status)
+		return Plan{}, fmt.Errorf("plan %s cannot be expired from status %s: %w", id, plan.Status, ErrPlanConflict)
 	}
 	now := time.Now().UTC()
 	plan.ExpiresAt = &now
@@ -692,7 +743,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (Plan, error) {
 	case PlanStatusReceived, PlanStatusPendingApproval, PlanStatusNeedsRevision, PlanStatusApproved:
 		// cancellable
 	default:
-		return Plan{}, fmt.Errorf("plan %s cannot be cancelled from status %s", id, plan.Status)
+		return Plan{}, fmt.Errorf("plan %s cannot be cancelled from status %s: %w", id, plan.Status, ErrPlanConflict)
 	}
 	return s.finalizePlanDecision(ctx, plan, PlanStatusCancelled, plan.Approval, plan.Feedback, "")
 }
@@ -871,6 +922,9 @@ func (s *Service) approvedPlanPass(ctx context.Context, match approvedPlanMatch,
 	if err != nil {
 		return "plan " + match.Plan.PlanID + " requires execution-order review", nil, planGateHuman
 	}
+	if found && match.ActionIndex == highestStep {
+		return planStepRanReason(match.ActionIndex), nil, planGateDeny
+	}
 	if found && match.ActionIndex < highestStep {
 		return fmt.Sprintf("tool call would run plan step %d after step %d has already run", match.ActionIndex+1, highestStep+1), nil, planGateDeny
 	}
@@ -902,10 +956,12 @@ func (s *Service) ambiguousApprovedPlanPass(ctx context.Context, plan Plan, agen
 	var matchReason string
 	var matchConfidence *float64
 	uncertain := false
+	judged := 0
 	for _, candidate := range planActionCandidates(plan, server, tool) {
-		if found && candidate.ActionIndex < highestStep {
-			continue
+		if found && candidate.ActionIndex <= highestStep {
+			continue // ran already, or a later step has
 		}
+		judged++
 		reason, confidence, outcome := s.judgePlanAdherence(ctx, plan, candidate.Action, agentRec, server, tool, input, extraContext)
 		switch outcome {
 		case planGateApprove:
@@ -946,6 +1002,9 @@ func (s *Service) ambiguousApprovedPlanPass(ctx context.Context, plan Plan, agen
 	if uncertain {
 		return approvedPlanMatch{Plan: plan}, "plan adherence could not confirm that the call follows an approved action", nil, planGateHuman
 	}
+	if judged == 0 {
+		return approvedPlanMatch{Plan: plan}, fmt.Sprintf("every step of plan %s this call could run has already run (through step %d)", plan.PlanID, highestStep+1), nil, planGateDeny
+	}
 	return approvedPlanMatch{Plan: plan}, "tool call is outside every matching action in approved plan " + plan.PlanID, nil, planGateDeny
 }
 
@@ -971,28 +1030,35 @@ func (s *Service) matchPlanExecutionRule(ctx context.Context, agentRec AgentReco
 	return ApprovalRule{}, false
 }
 
-// highestExecutedPlanStep returns the latest declared action that has been
-// approved to run for a plan. A plan may skip steps, but never move backwards
-// after a later step has been approved or started.
+// highestExecutedPlanStep returns the highest declared action a call has
+// claimed for a plan (see claimPlanStep): approved to run, running or run.
+// A plan may skip steps, but never repeat one or move backwards after a
+// later step has been approved or started.
 func (s *Service) highestExecutedPlanStep(ctx context.Context, planID string) (int, bool, error) {
-	invs, _, err := s.invocations.List(ctx, InvocationListFilter{PlanID: planID, Limit: 500})
+	highest, found, err := s.invocations.HighestClaimedPlanStep(ctx, planID)
 	if err != nil {
 		slog.Warn("could not determine plan execution order; escalating to human approval", "plan_id", planID, "error", err)
 		return 0, false, err
 	}
-	highest := -1
-	for _, inv := range invs {
-		if inv.PlanStepIndex == nil {
-			continue
-		}
-		switch inv.Status {
-		case StatusApproved, StatusExecuting, StatusSucceeded, StatusFailed:
-			if *inv.PlanStepIndex > highest {
-				highest = *inv.PlanStepIndex
+	return highest, found, nil
+}
+
+func planStepRanReason(index int) string {
+	return fmt.Sprintf("plan step %d has already run", index+1)
+}
+
+// claimPlanStep wraps write so that, when inv runs a plan step, the step is
+// claimed for inv first, in the same transaction: a step another call has
+// claimed fails the write with ErrPlanStepTaken, before anything runs.
+func (s *Service) claimPlanStep(write func(context.Context, Invocation) error) func(context.Context, Invocation) error {
+	return func(ctx context.Context, inv Invocation) error {
+		if inv.PlanID != nil && inv.PlanStepIndex != nil {
+			if err := s.invocations.ClaimPlanStep(ctx, inv); err != nil {
+				return err
 			}
 		}
+		return write(ctx, inv)
 	}
-	return highest, highest >= 0, nil
 }
 
 // judgePlanAdherence submits the concrete call to the adherence judge and
