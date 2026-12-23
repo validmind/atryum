@@ -78,8 +78,15 @@ func ownerMigratedDB(t *testing.T) (ownerURL string, super *sql.DB) {
 func TestPostgresForcedRowSecurityBindsOwner(t *testing.T) {
 	ownerURL, super := ownerMigratedDB(t)
 
+	// Every table with a tenant_id column, including any added after the
+	// migration that forces row-level security, has it enabled and forced.
 	var unforced []string
-	rows, err := super.Query(`SELECT relname FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relrowsecurity AND NOT relforcerowsecurity ORDER BY 1`)
+	rows, err := super.Query(`SELECT c.relname FROM pg_class c
+		WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'
+		  AND (c.relrowsecurity AND NOT c.relforcerowsecurity
+		    OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped)
+		       AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
+		ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
