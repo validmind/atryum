@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -877,7 +878,7 @@ func TestUpstreamRequestDoesNotFollowRedirectToAnotherHost(t *testing.T) {
 	var hits atomic.Int64
 	canary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		t.Logf("canary hit: %s %s X-Api-Key=%q", r.Method, r.URL.Path, r.Header.Get("X-Api-Key"))
+		t.Logf("canary hit: %s %s X-Api-Key=%q Authorization=%q", r.Method, r.URL.Path, r.Header.Get("X-Api-Key"), r.Header.Get("Authorization"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer canary.Close()
@@ -889,7 +890,7 @@ func TestUpstreamRequestDoesNotFollowRedirectToAnotherHost(t *testing.T) {
 	client := NewHTTPClient()
 	for _, timeout := range []time.Duration{0, 5 * time.Second} {
 		_, err := client.ForwardEnvelope(context.Background(), Upstream{
-			Name: "probe", Mode: UpstreamModeHTTP, BaseURL: upstream.URL, Timeout: timeout,
+			Name: "probe", Mode: UpstreamModeHTTP, BaseURL: upstream.URL, Timeout: timeout, AuthToken: "bearer-secret",
 			AuthHeaders: []AuthHeader{{Name: "X-Api-Key", Value: "secret"}},
 		}, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
 		if n := hits.Load(); n != 0 {
@@ -919,5 +920,96 @@ func TestUpstreamRequestFollowsRedirectOnTheSameHost(t *testing.T) {
 	}, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
 	if err != nil || result.StatusCode != http.StatusOK {
 		t.Fatalf("same-host redirect: status=%d err=%v", result.StatusCode, err)
+	}
+}
+
+// An https upstream that redirects to plain http, even on its own host, gets
+// no request over http: the call body, the bearer token and custom auth
+// headers would otherwise travel in clear text. Every path to an HTTP
+// upstream goes through the same client: initialize, tools/list, tools/call,
+// forwarded methods and the server test.
+func TestUpstreamRequestDoesNotFollowRedirectFromHTTPSToHTTP(t *testing.T) {
+	var hits atomic.Int64
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Logf("plain http hit: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plain.Close()
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/mcp", http.StatusTemporaryRedirect) // same host (127.0.0.1), plain http
+	}))
+	defer upstream.Close()
+
+	client := NewHTTPClient()
+	client.httpClient.Transport = upstream.Client().Transport // trust the test certificate
+	for _, timeout := range []time.Duration{0, 5 * time.Second} {
+		up := Upstream{
+			Name: "probe", Mode: UpstreamModeHTTP, Enabled: true, BaseURL: upstream.URL + "/mcp", Timeout: timeout,
+			AuthToken:   "bearer-secret",
+			AuthHeaders: []AuthHeader{{Name: "X-Api-Key", Value: "header-secret"}},
+		}
+		calls := map[string]func() error{
+			"initialize": func() error {
+				_, err := client.ForwardEnvelope(context.Background(), up, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
+				return err
+			},
+			"forwarded method": func() error {
+				_, err := client.ForwardEnvelope(context.Background(), up, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "resources/list"}, MCPProtocolVersion2025)
+				return err
+			},
+			"tools/list": func() error {
+				_, err := client.ListTools(context.Background(), up)
+				return err
+			},
+			"tools/call": func() error {
+				_, err := client.Invoke(context.Background(), up, "echo", map[string]any{"x": 1}, nil)
+				return err
+			},
+			"server test": func() error {
+				if res := client.TestConnection(context.Background(), up); !res.Ok {
+					return errors.New(res.Message)
+				}
+				return nil
+			},
+		}
+		for name, call := range calls {
+			err := call()
+			if n := hits.Load(); n != 0 {
+				t.Fatalf("%s timeout=%s: plain http server got %d request(s), want 0", name, timeout, n)
+			}
+			if err == nil || !strings.Contains(err.Error(), "refused redirect from https to http") {
+				t.Fatalf("%s timeout=%s: want a refused redirect, got %v", name, timeout, err)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("%s timeout=%s: error carries a credential: %v", name, timeout, err)
+			}
+		}
+	}
+}
+
+// A redirect that stays on https and on the upstream's host still works.
+func TestUpstreamRequestFollowsHTTPSRedirectOnTheSameHost(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp/" {
+			http.Redirect(w, r, "/mcp/", http.StatusTemporaryRedirect)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer bearer-secret" {
+			t.Errorf("Authorization after same-host redirect = %q", got)
+		}
+		var req Envelope
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeTestRPC(w, req.ID, map[string]any{"protocolVersion": MCPProtocolVersion2025, "capabilities": map[string]any{}}, nil)
+	}))
+	defer upstream.Close()
+
+	client := NewHTTPClient()
+	client.httpClient.Transport = upstream.Client().Transport
+	result, err := client.ForwardEnvelope(context.Background(), Upstream{
+		Name: "probe", Mode: UpstreamModeHTTP, BaseURL: upstream.URL + "/mcp", AuthToken: "bearer-secret",
+	}, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
+	if err != nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("same-host https redirect: status=%d err=%v", result.StatusCode, err)
 	}
 }
