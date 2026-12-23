@@ -62,7 +62,10 @@ func Main(opts ...Option) {
 	var err error
 	switch os.Args[1] {
 	case "run":
-		err = runServer(os.Args[2:], o)
+		if err := runServer(os.Args[2:], o); err != nil {
+			exitWithError(err.Error())
+		}
+		return
 	case "setup":
 		err = runSetup(os.Args[2:])
 	case "hooks":
@@ -211,6 +214,12 @@ func runServer(args []string, o options) error {
 	if len(fs.Args()) > 0 {
 		return fmt.Errorf("unexpected arguments: %v\n%s", fs.Args(), runUsage())
 	}
+	// Route every log record through the slog handler before anything else is
+	// logged, so a value with CR/LF can't start a line of its own. The level
+	// from the config replaces this once it is loaded.
+	if err := configureLogging(os.Stderr, "info"); err != nil {
+		return err
+	}
 
 	resolvedConfigPath, err := resolveStartupConfigPath(*configPath)
 	if err != nil {
@@ -229,7 +238,7 @@ func runServer(args []string, o options) error {
 			return err
 		}
 	}
-	if err := configureLogging(cfg.Server.LogLevel); err != nil {
+	if err := configureLogging(os.Stderr, cfg.Server.LogLevel); err != nil {
 		return err
 	}
 	// OAuth discovery, registration and token requests also trust these
@@ -645,7 +654,7 @@ func runServer(args []string, o options) error {
 	go func() {
 		log.Printf("atryum listening on %s", cfg.Server.ListenAddr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server failed: %v", err)
+			exitWithError(fmt.Sprintf("server failed: %v", err))
 		}
 	}()
 
@@ -1081,13 +1090,28 @@ func truthyEnv(name string) bool {
 	return value == "1" || value == "true" || value == "TRUE" || value == "yes" || value == "YES"
 }
 
-func configureLogging(logLevel string) error {
+// configureLogging sends slog, and through slog.SetDefault the log package,
+// to a text handler on w. That handler is what keeps agent- and
+// upstream-controlled values (tool names, arguments, session ids, upstream
+// replies) from forging log lines: it quotes any message or attribute that
+// holds CR, LF or another control character, so one record is always one
+// line. Log through slog or log.Printf, never straight to os.Stderr.
+func configureLogging(w io.Writer, logLevel string) error {
 	level, err := parseLogLevel(logLevel)
 	if err != nil {
 		return err
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})))
 	return nil
+}
+
+// exitWithError reports a fatal `atryum run` error at level ERROR and exits 1.
+// log.Fatal would print it at INFO, since slog.SetDefault bridges the log
+// package at that level, and an operator filtering on level=ERROR would miss
+// a startup failure.
+func exitWithError(msg string) {
+	slog.Error(msg)
+	os.Exit(1)
 }
 
 func parseLogLevel(logLevel string) (slog.Level, error) {
