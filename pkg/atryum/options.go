@@ -99,6 +99,7 @@ type options struct {
 	tenants             func(context.Context) ([]string, error)
 	issuerResolver      IssuerResolver
 	publicUpstreamsOnly bool
+	trustedProxies      []string
 }
 
 type extensionMigrations struct {
@@ -201,6 +202,22 @@ func WithEventHook(h EventHook) Option {
 // server and its own commands.
 func WithDatabaseURL(url string) Option {
 	return func(o *options) { o.databaseURL = url }
+}
+
+// WithTrustedProxies adds to [server] trusted_proxies: the load balancers
+// and reverse proxies in front of Atryum, as CIDRs ("10.20.0.0/16") or
+// single addresses. When public_base_url is unset, the absolute URLs Atryum
+// hands out (the protected-resource metadata and the WWW-Authenticate
+// challenge that points at it, OAuth redirect_uri) take their scheme and
+// host from the request, and a request's X-Forwarded-Proto and
+// X-Forwarded-Host are believed only when it comes straight from one of
+// these addresses; from anyone else they are ignored, since any client can
+// send them. Of a list, the last value counts (the one the proxy that
+// connected to Atryum wrote). An entry that isn't a CIDR or an address
+// stops Main with an error. List only addresses clients can't reach Atryum
+// from except through those proxies.
+func WithTrustedProxies(entries []string) Option {
+	return func(o *options) { o.trustedProxies = append(o.trustedProxies, entries...) }
 }
 
 // WithRequireAgentAuth makes agent authentication mandatory: the server

@@ -1,9 +1,17 @@
 [server]
 listen_addr = ":8080"
-# Public browser-facing base URL used for OAuth redirect_uri generation.
+# The address clients reach Atryum on. Every absolute URL Atryum hands out is
+# built on it: OAuth redirect_uri, the protected-resource metadata MCP clients
+# read, and the WWW-Authenticate challenge that points at it.
 # In local dev this should point at the Atryum API server, not the Vite UI.
 # In production/Kubernetes it should be the ingress URL.
 public_base_url = "http://localhost:8080"
+# Without public_base_url, those URLs take the scheme and Host of each request.
+# X-Forwarded-Proto and X-Forwarded-Host are believed only from these reverse
+# proxies or load balancers (CIDRs or addresses); from anyone else they are
+# ignored. Empty trusts none. ATRYUM_TRUSTED_PROXIES (comma-separated)
+# overrides it.
+# trusted_proxies = ["10.20.0.0/16"]
 # Stable identity written into Claude Managed Agent metadata when Atryum links
 # to an Anthropic agent. Defaults to public_base_url when omitted.
 atryum_instance = ""

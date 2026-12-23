@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/validmind/atryum/internal/publicurl"
 	"github.com/validmind/atryum/pkg/authz"
 )
 
@@ -42,6 +43,11 @@ type MiddlewareOptions struct {
 	// held to it); with a validator configured every request must carry
 	// either a valid key or a valid JWT.
 	KeyResolver AgentKeyResolver
+	// URLs builds the resource_metadata URL of the WWW-Authenticate
+	// challenge: public_base_url, or the request's own address with
+	// X-Forwarded-* believed only from a trusted proxy. Nil uses the
+	// request's address and ignores X-Forwarded-*.
+	URLs *publicurl.Resolver
 }
 
 func MiddlewareWithOptions(v *Validator, resourceMetadataPath string, opts MiddlewareOptions) func(http.Handler) http.Handler {
@@ -50,7 +56,7 @@ func MiddlewareWithOptions(v *Validator, resourceMetadataPath string, opts Middl
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			metadataURL := absoluteURL(r, resourceMetadataPath)
+			metadataURL := opts.URLs.URL(r, resourceMetadataPath)
 			header := strings.TrimSpace(r.Header.Get("Authorization"))
 			if header == "" {
 				if v == nil {
@@ -286,33 +292,6 @@ func logAuthSuccess(r *http.Request, identity Identity) {
 	log.Printf("[auth] valid_token method=%s path=%s remote=%s agent_id=%q issuer=%q subject=%q scope=%q", r.Method, r.URL.Path, r.RemoteAddr, identity.AgentID, identity.Issuer, identity.Subject, identity.Scope)
 }
 
-func absoluteURL(r *http.Request, path string) string {
-	if path == "" {
-		return ""
-	}
-	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		return path
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-		scheme = proto
-	}
-	host := r.Host
-	if forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwardedHost != "" {
-		host = forwardedHost
-	}
-	if host == "" {
-		return path
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	return scheme + "://" + host + path
-}
-
 // challengeScope returns the scope to advertise in the WWW-Authenticate
 // `scope=` parameter. When the validator already matched a specific config
 // (i.e. the ValidationError carries a RequiredScope), that scope is used.
@@ -348,12 +327,12 @@ func challengeScope(v *Validator, ve *ValidationError) string {
 // authenticate: WWW-Authenticate names the protected-resource metadata
 // (RFC 9728), so an MCP client can find the authorization server and sign
 // in. A request with no bearer gets no error code, as in the middleware.
-func Challenge(w http.ResponseWriter, r *http.Request, v *Validator, resourceMetadataPath, description string) {
+func Challenge(w http.ResponseWriter, r *http.Request, v *Validator, urls *publicurl.Resolver, resourceMetadataPath, description string) {
 	code := "invalid_token"
 	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		code = ""
 	}
-	writeChallenge(w, http.StatusUnauthorized, description, code, absoluteURL(r, resourceMetadataPath), challengeScope(v, nil))
+	writeChallenge(w, http.StatusUnauthorized, description, code, urls.URL(r, resourceMetadataPath), challengeScope(v, nil))
 }
 
 func writeChallenge(w http.ResponseWriter, status int, description string, errorCode string, resourceMetadataURL string, scope string) {
@@ -405,7 +384,7 @@ func OperatorTokenMatches(candidate, token string) bool {
 
 // SetOperatorTokenCookie stores token in the operator cookie. secure sets
 // the Secure attribute; the caller passes true whenever the browser reaches
-// Atryum over HTTPS (see RequestIsHTTPS), so the cookie never rides a
+// Atryum over HTTPS (see publicurl.Resolver.CookieSecure), so the cookie never rides a
 // cleartext connection.
 func SetOperatorTokenCookie(w http.ResponseWriter, token string, secure bool) {
 	http.SetCookie(w, &http.Cookie{
@@ -429,17 +408,6 @@ func ClearOperatorTokenCookie(w http.ResponseWriter, secure bool) {
 		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
-}
-
-// RequestIsHTTPS reports whether r arrived over TLS, directly or per the
-// X-Forwarded-Proto of the proxy in front ("https", or a list whose first
-// entry, the client-facing hop, is "https").
-func RequestIsHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 // operatorTokenGuard admits a request that presents the machine key, the

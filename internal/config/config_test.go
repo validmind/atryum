@@ -295,3 +295,47 @@ func TestLoadTrustedLoginHosts(t *testing.T) {
 		t.Errorf("a metadata address: want an error naming the entry, got %v", err)
 	}
 }
+
+func TestLoadTrustedProxies(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "atryum.toml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ATRYUM_TRUSTED_PROXIES", "")
+	write("[server]\n")
+	cfg, err := Load(path)
+	if err != nil || len(cfg.Server.TrustedProxies) != 0 {
+		t.Fatalf("default: %v %v, want none trusted", cfg.Server.TrustedProxies, err)
+	}
+
+	write("[server]\ntrusted_proxies = [\"10.20.0.0/16\", \"192.0.2.7\"]\n")
+	if cfg, err = Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedProxies, " "); got != "10.20.0.0/16 192.0.2.7/32" {
+		t.Errorf("toml: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_PROXIES", "10.30.0.0/16, 2001:db8::1")
+	if cfg, err = Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.TrustedProxies, " "); got != "10.30.0.0/16 2001:db8::1/128" {
+		t.Errorf("env: %q", got)
+	}
+
+	t.Setenv("ATRYUM_TRUSTED_PROXIES", "")
+	write("[server]\ntrusted_proxies = [\"lb.internal\"]\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
+		t.Errorf("a host name: want an error naming trusted_proxies, got %v", err)
+	}
+	write("[server]\n")
+	t.Setenv("ATRYUM_TRUSTED_PROXIES", "10.0.0.0/33")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "ATRYUM_TRUSTED_PROXIES") {
+		t.Errorf("a bad env value: want an error naming ATRYUM_TRUSTED_PROXIES, got %v", err)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -36,6 +37,7 @@ import (
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
 	"github.com/validmind/atryum/internal/netguard"
+	"github.com/validmind/atryum/internal/publicurl"
 	"github.com/validmind/atryum/internal/secrets"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/telemetry"
@@ -223,6 +225,10 @@ func runServer(args []string, o options) error {
 	}
 	if o.databaseURL != "" {
 		cfg.Server.DatabaseURL = o.databaseURL
+	}
+	trustedProxies, err := publicurl.ParseTrustedProxies(append(append([]string(nil), cfg.Server.TrustedProxies...), o.trustedProxies...))
+	if err != nil {
+		return fmt.Errorf("trusted proxies: %w", err)
 	}
 	if o.requireAgentAuth {
 		if err := checkAgentAuth(cfg, o.issuerResolver != nil); err != nil {
@@ -543,6 +549,11 @@ func runServer(args []string, o options) error {
 		log.Printf("inbound auth disabled (no [[auth]] section configured)")
 	}
 	handler.SetAPIKeyAuth(cfg.APIKey)
+	// The absolute URLs Atryum hands out are built on public_base_url, or
+	// else on the request, believing X-Forwarded-* only from these proxies.
+	handler.SetPublicBaseURL(cfg.Server.PublicBaseURL)
+	handler.SetTrustedProxies(trustedProxies)
+	logPublicURLs(cfg.Server.PublicBaseURL, trustedProxies)
 	handler.SetRequestBodyLimits(cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
 	ceiling, apiLimit := handler.RequestBodyLimits()
 	for _, line := range bodyLimitLogLines(ceiling, apiLimit, cfg.Server.MaxAPIRequestBodyBytes) {
@@ -574,7 +585,6 @@ func runServer(args []string, o options) error {
 				return err
 			}
 			handler.RequireOperatorToken(token)
-			handler.SetPublicBaseURL(cfg.Server.PublicBaseURL)
 			logOperatorTokenNotice(cfg.Server, token, source, path)
 		}
 	}
@@ -1110,4 +1120,24 @@ func emptyDefault(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// logPublicURLs says where the absolute URLs Atryum hands out come from.
+func logPublicURLs(publicBaseURL string, trusted []netip.Prefix) {
+	proxies := make([]string, len(trusted))
+	for i, p := range trusted {
+		proxies[i] = p.String()
+	}
+	switch {
+	case strings.TrimSpace(publicBaseURL) != "" && !publicurl.Usable(publicBaseURL):
+		log.Printf("WARNING: public_base_url %q is not an http(s) URL with a host; generated URLs use each request's address instead", publicBaseURL)
+	case strings.TrimSpace(publicBaseURL) != "":
+		log.Printf("public URLs: built on public_base_url")
+		return
+	}
+	if len(proxies) == 0 {
+		log.Printf("public URLs: built on each request's scheme and Host; X-Forwarded-Proto and X-Forwarded-Host are ignored (no trusted_proxies)")
+		return
+	}
+	log.Printf("public URLs: built on each request's scheme and Host, or X-Forwarded-Proto and X-Forwarded-Host from trusted proxies %s", strings.Join(proxies, ", "))
 }
