@@ -90,6 +90,7 @@ type options struct {
 	eventHook           EventHook
 	databaseURL         string
 	requireAgentAuth    bool
+	allowUnauthAgents   bool
 	stuckReports        bool
 	resolveHooks        []func(ResolvePending)
 	dbPool              DBPool
@@ -211,6 +212,17 @@ func WithDatabaseURL(url string) Option {
 // keys (see WithAgentAPIKeys) do not count as the required issuer.
 func WithRequireAgentAuth() Option {
 	return func(o *options) { o.requireAgentAuth = true }
+}
+
+// WithAllowUnauthenticatedAgents lets the agent routes run without agent
+// authentication on an address reachable beyond loopback, as
+// [server] allow_unauthenticated_agents does. Without agent authentication
+// (no enabled [[auth]] issuer, no WithIssuerResolver, or auth_debug.skip_verify),
+// every caller can act as any agent, so Atryum otherwise refuses to start
+// unless listen_addr is loopback only. An embedder that passes
+// WithRequireAgentAuth never needs it.
+func WithAllowUnauthenticatedAgents() Option {
+	return func(o *options) { o.allowUnauthAgents = true }
 }
 
 // WithAgentAPIKeys turns Atryum's agent API keys (Bearer atr_..., issued

@@ -24,10 +24,10 @@ Pi runs the tool. Atryum mediates approval and records the decision trail.
 
 ## Try it locally
 
-Make sure Atryum is running:
+Make sure Atryum is running. The example config listens on every interface with no agent auth, so it has to opt in; do this only for local trials:
 
 ```sh
-go run ./cmd/atryum run -config atryum.example.toml
+ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true go run ./cmd/atryum run -config atryum.example.toml
 ```
 
 Then launch Pi with the extension for a one-off smoke test:
