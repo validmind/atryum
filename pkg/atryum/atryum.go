@@ -62,7 +62,10 @@ func Main(opts ...Option) {
 	var err error
 	switch os.Args[1] {
 	case "run":
-		err = runServer(os.Args[2:], o)
+		if err := runServer(os.Args[2:], o); err != nil {
+			exitWithError(err.Error())
+		}
+		return
 	case "setup":
 		err = runSetup(os.Args[2:])
 	case "hooks":
@@ -651,7 +654,7 @@ func runServer(args []string, o options) error {
 	go func() {
 		log.Printf("atryum listening on %s", cfg.Server.ListenAddr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server failed: %v", err)
+			exitWithError(fmt.Sprintf("server failed: %v", err))
 		}
 	}()
 
@@ -1100,6 +1103,15 @@ func configureLogging(w io.Writer, logLevel string) error {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})))
 	return nil
+}
+
+// exitWithError reports a fatal `atryum run` error at level ERROR and exits 1.
+// log.Fatal would print it at INFO, since slog.SetDefault bridges the log
+// package at that level, and an operator filtering on level=ERROR would miss
+// a startup failure.
+func exitWithError(msg string) {
+	slog.Error(msg)
+	os.Exit(1)
 }
 
 func parseLogLevel(logLevel string) (slog.Level, error) {

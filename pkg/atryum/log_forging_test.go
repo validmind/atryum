@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/validmind/atryum/internal/mcp"
 )
@@ -130,4 +132,87 @@ func assertOneLinePerRecord(t *testing.T, out string, want int) {
 			t.Fatalf("a value started its own log line: %q", line)
 		}
 	}
+}
+
+// TestRunStartupFailureLogsAtError runs `atryum run` in a child process with a
+// config path that can't be read. The fatal error must be a level=ERROR
+// record, so an operator filtering on errors sees a startup failure.
+func TestRunStartupFailureLogsAtError(t *testing.T) {
+	if dir := os.Getenv("ATRYUM_FATAL_LEVEL_CONFIG"); dir != "" {
+		os.Args = []string{"atryum", "run", "--config", dir}
+		Main()
+		os.Exit(0)
+	}
+
+	// A directory, so Load fails reading it.
+	out := runFailingChild(t, "TestRunStartupFailureLogsAtError", "ATRYUM_FATAL_LEVEL_CONFIG="+t.TempDir())
+	assertErrorRecord(t, out, "load config")
+}
+
+// TestRunServeFailureLogsAtError runs `atryum run` in a child process whose
+// listen address is already taken, so the server fails after startup. That
+// fatal error must be a level=ERROR record too.
+func TestRunServeFailureLogsAtError(t *testing.T) {
+	if cfg := os.Getenv("ATRYUM_FATAL_LEVEL_SERVE_CONFIG"); cfg != "" {
+		os.Args = []string{"atryum", "run", "--config", cfg}
+		Main()
+		os.Exit(0)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("can't listen on loopback: %v", err)
+	}
+	defer ln.Close()
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "atryum.toml")
+	body := fmt.Sprintf("[server]\nlisten_addr = %q\ndatabase_path = %q\n", ln.Addr().String(), filepath.Join(dir, "atryum.db"))
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runFailingChild(t, "TestRunServeFailureLogsAtError", "ATRYUM_FATAL_LEVEL_SERVE_CONFIG="+cfg)
+	assertErrorRecord(t, out, "server failed")
+}
+
+// runFailingChild reruns the named test in a child process with env added and
+// returns its stderr; the child must exit non-zero.
+func runFailingChild(t *testing.T, name, env string) string {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^"+name+"$")
+	cmd.Env = append(os.Environ(), env)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("atryum run should fail, got err=%v stderr=%q", err, stderr.String())
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("atryum run didn't exit; stderr=%q", stderr.String())
+	}
+	return stderr.String()
+}
+
+// assertErrorRecord fails unless out holds a level=ERROR record whose message
+// starts with prefix.
+func assertErrorRecord(t *testing.T, out, prefix string) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, `msg="`+prefix) || strings.Contains(line, "msg="+prefix) {
+			if !strings.Contains(line, "level=ERROR") {
+				t.Fatalf("fatal error should log at level=ERROR, got %q", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("stderr should report %q, got %q", prefix, out)
 }
