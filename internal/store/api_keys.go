@@ -88,15 +88,34 @@ func (r *APIKeysRepo) Get(ctx context.Context, id string) (APIKey, error) {
 }
 
 // ResolveActive looks up a key by token hash and returns it only if it is
-// currently valid: not revoked, not expired, and its creator (when set) is not
-// disabled. Any miss returns sql.ErrNoRows so callers cannot distinguish
-// "unknown", "revoked" and "creator disabled" (deliberately, to avoid leaking
-// state to unauthenticated callers).
+// currently valid: not revoked, not expired, its creator (when set) is not
+// disabled, and — for a creator who signs in to Atryum — its creator may still
+// issue keys for the agent: an admin, or a member of the agent. That last
+// check is what stops a key an admin issued on an agent they don't belong to
+// once they are demoted to member, however the demotion happened (PATCH
+// /users, an IdP login) and even if a cascade that revokes keys failed
+// part-way.
+//
+// The role and membership check applies only to users Atryum's own login
+// provisioned (UpsertLogin, which always sets last_login_at). An embedder that
+// writes users rows itself (Agent Authority writes its people there with no
+// role and no last_login_at, and manages membership on its side) is not
+// subject to it, and agent_members is not read for its keys at all: an
+// embedder's database role may have no privileges on that table, and
+// PostgreSQL checks table privileges for every table a statement names, so the
+// membership lookup is a separate statement run only when it applies. A
+// creator with no users row is likewise unchanged.
+//
+// Any miss returns sql.ErrNoRows so callers cannot distinguish "unknown",
+// "revoked" and "creator disabled" (deliberately, to avoid leaking state to
+// unauthenticated callers).
 func (r *APIKeysRepo) ResolveActive(ctx context.Context, keyHash string, now time.Time) (APIKey, error) {
-	cols := make([]string, 0, len(apiKeyColumns))
+	cols := make([]string, 0, len(apiKeyColumns)+1)
 	for _, c := range apiKeyColumns {
 		cols = append(cols, "k."+c)
 	}
+	// needsMembership: the creator signed in to Atryum and is not an admin.
+	cols = append(cols, "CASE WHEN u.last_login_at IS NOT NULL AND u.role <> '"+UserRoleAdmin+"' THEN 1 ELSE 0 END")
 	query, args, err := r.sb.Select(cols...).
 		From("api_keys k").
 		LeftJoin("users u ON u.id = k.created_by").
@@ -107,14 +126,42 @@ func (r *APIKeysRepo) ResolveActive(ctx context.Context, keyHash string, now tim
 	if err != nil {
 		return APIKey{}, err
 	}
-	key, err := scanAPIKey(r.db.QueryRowContext(ctx, query, args...))
+	var needsMembership int
+	key, err := scanAPIKeyWith(r.db.QueryRowContext(ctx, query, args...), &needsMembership)
 	if err != nil {
 		return APIKey{}, err
 	}
 	if !key.Active(now) {
 		return APIKey{}, sql.ErrNoRows
 	}
+	if needsMembership == 1 {
+		member, err := r.isAgentMember(ctx, key.AgentID, key.CreatedBy)
+		if err != nil {
+			return APIKey{}, err
+		}
+		if !member {
+			return APIKey{}, sql.ErrNoRows
+		}
+	}
 	return key, nil
+}
+
+func (r *APIKeysRepo) isAgentMember(ctx context.Context, agentID, userID string) (bool, error) {
+	query, args, err := r.sb.Select("1").From("agent_members").
+		Where(sq.Eq{"agent_id": agentID, "user_id": userID}).
+		Limit(1).ToSql()
+	if err != nil {
+		return false, err
+	}
+	var one int
+	switch err := r.db.QueryRowContext(ctx, query, args...).Scan(&one); err {
+	case nil:
+		return true, nil
+	case sql.ErrNoRows:
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // TouchLastUsed records a use of the key. Callers throttle this (the runtime
@@ -227,11 +274,17 @@ func (r *APIKeysRepo) list(ctx context.Context, query string, args ...any) ([]AP
 }
 
 func scanAPIKey(row interface{ Scan(dest ...any) error }) (APIKey, error) {
+	return scanAPIKeyWith(row)
+}
+
+// scanAPIKeyWith scans the apiKeyColumns, then any extra columns into extra.
+func scanAPIKeyWith(row interface{ Scan(dest ...any) error }, extra ...any) (APIKey, error) {
 	var k APIKey
 	var createdBy, revokedBy sql.NullString
 	var expires, lastUsed, revoked sql.NullTime
-	if err := row.Scan(&k.ID, &k.AgentID, &createdBy, &k.Name, &k.KeyHash, &k.KeyPrefix,
-		&k.CreatedAt, &expires, &lastUsed, &revoked, &revokedBy); err != nil {
+	dest := append([]any{&k.ID, &k.AgentID, &createdBy, &k.Name, &k.KeyHash, &k.KeyPrefix,
+		&k.CreatedAt, &expires, &lastUsed, &revoked, &revokedBy}, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return APIKey{}, err
 	}
 	k.CreatedBy = createdBy.String

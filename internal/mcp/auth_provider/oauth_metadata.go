@@ -3,14 +3,18 @@ package authprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 // OAuthMetadataProvider is the discovery-driven dispatcher. It runs RFC 9728
@@ -19,7 +23,10 @@ import (
 // upstream, and then resolves to a concrete sub-provider (DCR, PKCE, client
 // secret) based on what the server supports *and* what credentials the admin
 // has supplied.
-type OAuthMetadataProvider struct{}
+type OAuthMetadataProvider struct {
+	// Network is the rule discovery's connections follow (netguard).
+	Network netguard.Rule
+}
 
 func (OAuthMetadataProvider) ID() string          { return "oauth_metadata" }
 func (OAuthMetadataProvider) DisplayName() string { return "OAuth (auto-detected)" }
@@ -32,11 +39,11 @@ func (OAuthMetadataProvider) CanHandle(upstream mcp.Upstream) bool {
 	return upstream.Mode == mcp.UpstreamModeHTTP && strings.TrimSpace(upstream.BaseURL) != ""
 }
 
-func (OAuthMetadataProvider) Prepare(ctx context.Context, upstream mcp.Upstream) (mcp.Upstream, error) {
+func (p OAuthMetadataProvider) Prepare(ctx context.Context, upstream mcp.Upstream) (mcp.Upstream, error) {
 	prepared := upstream
 	prepared.Status.AuthType = mcp.AuthTypeHosted
 
-	metadata, _ := DiscoverAuthorizationServer(ctx, prepared.BaseURL)
+	metadata, _ := discoverAuthorizationServer(ctx, p.Network, prepared.BaseURL)
 	prepared.OAuthAuthorizeURL = firstNonEmpty(prepared.OAuthAuthorizeURL, metadata.AuthorizationEndpoint)
 	prepared.OAuthTokenURL = firstNonEmpty(prepared.OAuthTokenURL, metadata.TokenEndpoint)
 	if strings.TrimSpace(prepared.OAuthScopes) == "" && len(metadata.ScopesSupported) > 0 {
@@ -46,12 +53,14 @@ func (OAuthMetadataProvider) Prepare(ctx context.Context, upstream mcp.Upstream)
 	return resolveGenericOAuthStrategy(prepared, metadata), nil
 }
 
-func (OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream mcp.Upstream, redirectURI string, state string) (ConnectRequest, error) {
+func (p OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream mcp.Upstream, redirectURI string, state string) (ConnectRequest, error) {
 	// If Prepare didn't resolve a strategy (often because discovery failed at
 	// save time), re-discover now and try again. This is the on-demand path
 	// hit when a user clicks Connect on a freshly-added server.
+	var discoveryErr error
 	if strings.TrimSpace(upstream.OAuthProviderID) == "" || upstream.OAuthProviderID == "oauth_metadata" {
-		metadata, _ := DiscoverAuthorizationServer(ctx, upstream.BaseURL)
+		var metadata AuthorizationServerMetadata
+		metadata, discoveryErr = discoverAuthorizationServer(ctx, p.Network, upstream.BaseURL)
 		upstream.OAuthAuthorizeURL = firstNonEmpty(upstream.OAuthAuthorizeURL, metadata.AuthorizationEndpoint)
 		upstream.OAuthTokenURL = firstNonEmpty(upstream.OAuthTokenURL, metadata.TokenEndpoint)
 		if strings.TrimSpace(upstream.OAuthScopes) == "" && len(metadata.ScopesSupported) > 0 {
@@ -59,8 +68,13 @@ func (OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream m
 		}
 		upstream = resolveGenericOAuthStrategy(upstream, metadata)
 	}
-	provider, err := strategyProvider(upstream)
+	provider, err := strategyProvider(upstream, p.Network)
 	if err != nil {
+		// Say so when discovery found nothing because it refused an address
+		// the server pointed it at.
+		if refused := (*netguard.RefusedError)(nil); errors.As(discoveryErr, &refused) {
+			return ConnectRequest{}, fmt.Errorf("could not determine an OAuth strategy for this server: %w", discoveryErr)
+		}
 		return ConnectRequest{}, fmt.Errorf("could not determine an OAuth strategy for this server: discovery did not return usable authorization endpoints — confirm the server publishes RFC 9728 protected-resource metadata or supply an authorize URL / client id manually")
 	}
 	cr, err := provider.BuildConnectRequest(ctx, upstream, redirectURI, state)
@@ -90,8 +104,8 @@ func (OAuthMetadataProvider) BuildConnectRequest(ctx context.Context, upstream m
 	return cr, nil
 }
 
-func (OAuthMetadataProvider) ExchangeAuthCode(ctx context.Context, client *mcp.Client, upstream mcp.Upstream, code string, redirectURI string, session ConnectSession) (mcp.OAuthToken, error) {
-	provider, err := strategyProvider(upstream)
+func (p OAuthMetadataProvider) ExchangeAuthCode(ctx context.Context, client *mcp.Client, upstream mcp.Upstream, code string, redirectURI string, session ConnectSession) (mcp.OAuthToken, error) {
+	provider, err := strategyProvider(upstream, p.Network)
 	if err != nil {
 		return mcp.OAuthToken{}, err
 	}
@@ -128,13 +142,25 @@ type protectedResourceMetadata struct {
 // directly. Returns the first metadata document with non-empty
 // authorize/token endpoints. Errors are non-fatal — callers should treat an
 // empty metadata struct as "discovery turned up nothing".
+//
+// Every URL past the base URL comes from the server's own answers, so all of
+// them are fetched with a netguard client: the registered host, or a public
+// address, and no redirects. When discovery finds nothing and a URL was
+// refused, the error is a *netguard.RefusedError saying which.
 func DiscoverAuthorizationServer(ctx context.Context, rawBaseURL string) (AuthorizationServerMetadata, error) {
+	return discoverAuthorizationServer(ctx, netguard.RegisteredHost, rawBaseURL)
+}
+
+// discoverAuthorizationServer is DiscoverAuthorizationServer under rule.
+func discoverAuthorizationServer(ctx context.Context, rule netguard.Rule, rawBaseURL string) (AuthorizationServerMetadata, error) {
 	base, err := url.Parse(strings.TrimSpace(rawBaseURL))
 	if err != nil || base.Host == "" {
 		return AuthorizationServerMetadata{}, fmt.Errorf("invalid base url")
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := rule.Client(base.Hostname(), 10*time.Second)
+	refusals := &firstRefusal{base: client.Transport}
+	client.Transport = refusals
 
 	// Per RFC 9728 §3.1 the protected-resource metadata for a resource with
 	// a path component lives at the *path-inserted* URL
@@ -196,7 +222,38 @@ func DiscoverAuthorizationServer(ctx context.Context, rawBaseURL string) (Author
 		}
 	}
 	debugf("discovery failed base=%s candidates_tried=%d", base.String(), len(issuers))
+	if refused := refusals.get(); refused != nil {
+		return AuthorizationServerMetadata{}, fmt.Errorf("oauth metadata discovery failed: %w", refused)
+	}
 	return AuthorizationServerMetadata{}, fmt.Errorf("oauth metadata discovery failed")
+}
+
+// firstRefusal remembers the first address the guard refused, so discovery
+// can tell the admin why it found nothing.
+type firstRefusal struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	err  *netguard.RefusedError
+}
+
+func (f *firstRefusal) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := f.base.RoundTrip(req)
+	var refused *netguard.RefusedError
+	if errors.As(err, &refused) {
+		debugf("discovery refused url=%s err=%v", req.URL.Redacted(), refused)
+		f.mu.Lock()
+		if f.err == nil {
+			f.err = refused
+		}
+		f.mu.Unlock()
+	}
+	return resp, err
+}
+
+func (f *firstRefusal) get() *netguard.RefusedError {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
 }
 
 // wellKnownPathInserted builds the RFC 8414 §3.1 / RFC 9728 §3.1 form for a
@@ -300,7 +357,7 @@ func fetchProtectedResourceMetadataAt(ctx context.Context, client *http.Client, 
 		return protectedResourceMetadata{}, false
 	}
 	var payload protectedResourceMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&payload); err != nil {
 		return protectedResourceMetadata{}, false
 	}
 	return payload, len(payload.AuthorizationServers) > 0
@@ -341,7 +398,7 @@ func fetchAuthorizationServerMetadata(ctx context.Context, client *http.Client, 
 			continue
 		}
 		var payload AuthorizationServerMetadata
-		err = json.NewDecoder(resp.Body).Decode(&payload)
+		err = json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&payload)
 		status := resp.StatusCode
 		resp.Body.Close()
 		if err == nil && strings.TrimSpace(payload.AuthorizationEndpoint) != "" && strings.TrimSpace(payload.TokenEndpoint) != "" {
@@ -401,14 +458,14 @@ func resolveGenericOAuthStrategy(upstream mcp.Upstream, metadata AuthorizationSe
 	return prepared
 }
 
-func strategyProvider(upstream mcp.Upstream) (Provider, error) {
+func strategyProvider(upstream mcp.Upstream, network netguard.Rule) (Provider, error) {
 	switch strings.TrimSpace(upstream.OAuthProviderID) {
 	case "oauth_pkce":
 		return OAuthPKCEProvider{}, nil
 	case "oauth_client_secret":
 		return OAuthClientSecretProvider{}, nil
 	case "oauth_dcr":
-		return OAuthDynamicClientProvider{}, nil
+		return OAuthDynamicClientProvider{Network: network}, nil
 	case "bearer_token":
 		return BearerTokenProvider{}, nil
 	case "custom_headers":

@@ -28,6 +28,12 @@ The quickest path signs you in, creates an agent for this machine, issues an API
 ./atryum setup claude --url http://localhost:8080
 ```
 
+Only admins can create agents. If you're a member, ask an admin to create the agent and add you to it, then pick it with `--agent`:
+
+```bash
+./atryum setup claude --url http://localhost:8080 --agent "Claude Code on my-laptop"
+```
+
 To install only the hooks (for example in no-auth mode with a self-declared `ATRYUM_AGENT_ID`):
 
 ```bash
@@ -174,7 +180,7 @@ To apply agent-scoped rules, attach invocations to an agent record, or supply a 
 
 1. In Atryum, click **Agents** in the left sidebar.
 
-2. Click **New Agent** to create a local agent record, or click an existing agent — including records synced from ValidMind. ([Connect ValidMind](1_connect-validmind.md))
+2. Click **New Agent** to create a local agent record (admins only), or click an existing agent — including records synced from ValidMind. ([Connect ValidMind](1_connect-validmind.md))
 
    If creating a new local agent:
 
@@ -291,7 +297,7 @@ When the upstream MCP server itself changes, edit the registration under **Serve
 4. To turn the record on or off:
 
    - Check **Enabled** to mark the agent record as active.
-   - Uncheck **Enabled** to mark it inactive.
+   - Uncheck **Enabled** to mark it inactive. An inactive agent is refused however it connects: its API keys, an IdP token or self-declared agent ID that resolves to it, and a Claude Managed Agent bound to it. Its tool calls and plan submissions get `403` (MCP clients get an error saying the agent is disabled). Check **Enabled** again to let it back in.
 
 5. Click **Save**.
 
@@ -358,7 +364,7 @@ Atryum stores only a hash of the key; the full value is shown once, when it is c
 ./atryum agent key create "Claude Code on my-laptop" --name laptop --expires 90d
 ```
 
-`atryum setup claude` combines sign-in, agent creation, key issuance, and hook installation for Claude Code; the key is written to `~/.atryum/agent-key` with `0600` permissions and the hooks read it through `ATRYUM_TOKEN_COMMAND`.
+`atryum setup claude` combines sign-in, agent creation (admins only; members pick an agent they belong to with `--agent`), key issuance, and hook installation for Claude Code; the key is written to `~/.atryum/agent-key` with `0600` permissions and the hooks read it through `ATRYUM_TOKEN_COMMAND`.
 
 **Use a key from hooks and extensions.** Set `ATRYUM_ACCESS_TOKEN` to the key, or point `ATRYUM_TOKEN_COMMAND` at a file that holds it:
 
@@ -368,7 +374,7 @@ export ATRYUM_TOKEN_COMMAND='cat ~/.atryum/agent-key'
 
 **Use a key from an MCP client.** Configure the client to send the key as an `Authorization: Bearer` header on the proxy URL, for example `http://localhost:8080/mcp/calc`. Do not add `?agent_id=`; the key already identifies the agent.
 
-**Revoke a key.** In the UI, open the agent's **API keys** tab and select **Revoke**, or run `atryum agent key revoke <agent> <key_id>`. Revocation takes effect on the next request. Disabling a user (**Users** page) revokes every key that user issued and removes them from their agents; removing a member from an agent revokes that member's keys for it.
+**Revoke a key.** In the UI, open the agent's **API keys** tab and select **Revoke**, or run `atryum agent key revoke <agent> <key_id>`. Revocation takes effect on the next request. Disabling a user (**Users** page) revokes every key that user issued and removes them from their agents; removing a member from an agent revokes that member's keys for it. A key only works while the user who issued it could still issue it: when an admin is made a member (on the **Users** page or by their identity provider at their next sign-in), the keys they issued for agents they don't belong to stop working at once. They work again if the user is made an admin again.
 
 :::
 In no-auth mode a bad or revoked key is still rejected with `401`. Presenting an `atr_` key opts the request into key authentication even when no identity provider is configured.
@@ -418,12 +424,22 @@ In auth mode, agents must authenticate to Atryum with either an [API key](#api-k
 For local development, a [Keycloak](https://www.keycloak.org/) container is included in the repository's [Docker Compose](https://docs.docker.com/compose/) setup:
 
 ```bash
-docker compose --profile dev up -d keycloak
+export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 16)"
+docker compose --profile dev up -d keycloak keycloak-init
 ```
 
-Keycloak runs at [`localhost:8089`](http://localhost:8089). On first startup, the `keycloak-init` service provisions the `atryum` realm, client scope, and Dynamic Client Registration policies. Refer to [`keycloak/setup-realm.sh`](https://github.com/validmind/atryum/blob/main/keycloak/setup-realm.sh) for the equivalent manual setup steps.
+Keycloak has no default admin password: it refuses to start until `KEYCLOAK_ADMIN_PASSWORD` is set, in your shell or in a `.env` file next to `docker-compose.yml`. `just up` generates one into `.env` on first run and prints it once. Keycloak saves the admin account in its data volume the first time it starts, so to change the password later, remove the `keycloak_data` volume.
 
-For deployments outside local development, use your organization's identity provider (IdP) instead of the bundled Keycloak instance.
+Keycloak runs at [`localhost:8089`](http://localhost:8089); sign in to its admin console as `admin` with `KEYCLOAK_ADMIN_PASSWORD`. On first startup, the `keycloak-init` service provisions the `atryum` realm, client scope, clients, and two demo users:
+
+- **`admin`** — holds the `atryum-admin` realm role, so its tokens carry the `atryum_admin` claim and it signs in to Atryum as an admin. Its password is `KEYCLOAK_DEMO_ADMIN_PASSWORD`, or `KEYCLOAK_ADMIN_PASSWORD` when that is unset.
+- **`user`** (password `password`) — no role, so it signs in as a member.
+
+Anonymous Dynamic Client Registration is closed. OAuth MCP clients that register themselves, such as Claude Code, need it open: set `KEYCLOAK_ALLOW_ANONYMOUS_DCR=true` before starting the stack, and only on a Keycloak that nobody else can reach. Refer to [`keycloak/setup-realm.sh`](https://github.com/validmind/atryum/blob/main/keycloak/setup-realm.sh) for the equivalent manual setup steps.
+
+:::
+The bundled Keycloak is a demo identity provider and is not safe for production use: its demo users have known passwords and its tokens are long-lived. Don't copy its realm into a shared or production deployment. Use your organization's identity provider (IdP) instead.
+:::
 
 :::
 When auth mode is enabled, configure your agent to send a bearer token rather than a query-parameter agent ID. Amp, Pi, and the shared hook script read `ATRYUM_ACCESS_TOKEN`, or mint tokens with `ATRYUM_TOKEN_COMMAND`, and send the token to Atryum's agent runtime APIs.
@@ -448,7 +464,7 @@ admin_provider = "keycloak"
 admin_client_id = "atryum-admin"
 admin_scopes = "openid profile email atryum:mcp"
 admin_claim = "atryum_admin"
-admin_claim_value = true
+admin_claim_value = "atryum-admin"
 ```
 
 Multiple admin-enabled IdPs can be configured at the same time. The frontend discovers them from `/api/v1/auth/config`; with one provider it shows a sign-in screen without a provider selector, and with several it shows an identity-provider selector.
@@ -457,16 +473,16 @@ For local Keycloak, run the setup script after Keycloak is available:
 
 ```bash
 docker compose --profile dev up -d keycloak
-KC_URL=http://localhost:8089 ./keycloak/setup-realm.sh
+KC_URL=http://localhost:8089 KC_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" ./keycloak/setup-realm.sh
 ```
 
-The script provisions a public `atryum-admin` client for authorization code + PKCE, allows both local callback URLs (`http://localhost:5174/ui/auth/callback` for Vite and `http://localhost:8080/ui/auth/callback` for the embedded UI), allows the corresponding post-logout URLs (`http://localhost:5174/ui/` and `http://localhost:8080/ui/`), and adds an `atryum_admin=true` access-token claim.
+The script provisions a public `atryum-admin` client for authorization code + PKCE, allows both local callback URLs (`http://localhost:5174/ui/auth/callback` for Vite and `http://localhost:8080/ui/auth/callback` for the embedded UI), and allows the corresponding post-logout URLs (`http://localhost:5174/ui/` and `http://localhost:8080/ui/`). It creates an `atryum-admin` realm role and maps it to the `atryum_admin` access-token claim, so only users with that role, such as the demo `admin` user, get the claim (`"atryum_admin": ["atryum-admin"]`); match it with `admin_claim_value = "atryum-admin"`. Earlier versions of the script added `atryum_admin=true` to every token, which made every user who signed in an admin; re-running the script replaces that mapper, so update `admin_claim_value` in `atryum.toml` to match.
 
 For Auth0, use a dedicated **Single Page Application** client rather than a confidential backend app. Enable authorization code with PKCE, enable refresh tokens if requesting `offline_access`, add the local callback URLs above to Allowed Callback URLs, add `http://localhost:5174` plus `http://localhost:8080` to Allowed Web Origins, and add the post-logout URLs above to Allowed Logout URLs. Add the configured admin claim with a Post Login Action or your existing authorization pipeline.
 
 When an administrator signs out, Atryum uses the selected provider's autodiscovered OIDC `end_session_endpoint`, supplies the current ID token as a logout hint, and asks the provider to return to `/ui/`. Register `<your-atryum-origin>/ui/` as an allowed post-logout URL for every admin OIDC client. If a provider does not advertise a usable end-session endpoint, Atryum still clears its local session and returns to the sign-in screen.
 
-Every user who signs in through an admin-enabled provider gets a row on the **Users** page the first time they log in. Their email and name come from the token's claims (`email_claims` and `name_claims` on the `[[auth]]` block; the defaults cover standard OIDC claims and Entra's `upn`, `unique_name`, and `preferred_username`). Some providers, notably Auth0, issue access tokens with no profile claims at all; for those Atryum calls the issuer's OIDC userinfo endpoint once per user and stores what it learns, so users appear by email rather than as `google-oauth2|…`. Disable that per block with `userinfo = false`, or add a namespaced claim in the provider and list it in `email_claims`. Users whose token carries the admin claim are **admins** and can use every page. Everyone else is a **member**: members see only the agents they belong to, can issue and revoke API keys for those agents, and can create new agents (becoming their first member). Admins add members to agents from the agent's **Members** tab and can disable a user, which revokes every key that user issued.
+Every user who signs in through an admin-enabled provider gets a row on the **Users** page the first time they log in. Their email and name come from the token's claims (`email_claims` and `name_claims` on the `[[auth]]` block; the defaults cover standard OIDC claims and Entra's `upn`, `unique_name`, and `preferred_username`). Some providers, notably Auth0, issue access tokens with no profile claims at all; for those Atryum calls the issuer's OIDC userinfo endpoint once per user and stores what it learns, so users appear by email rather than as `google-oauth2|…`. Disable that per block with `userinfo = false`, or add a namespaced claim in the provider and list it in `email_claims`. Users whose token carries the admin claim are **admins** and can use every page. Everyone else is a **member**: members see only the agents they belong to, and can issue and revoke API keys for those agents. Only admins create agents, since creating one sets its charter, the runtime agent IDs it answers to and whether it is enabled. Admins add members to agents from the agent's **Members** tab and can disable a user, which revokes every key that user issued. Making an admin a member stops the keys they issued for agents they don't belong to.
 
 The CLI signs in through the same providers with the OAuth 2.0 device grant (`atryum login`), using the `cli_client_id` from the matching `[[auth]]` block (defaults to `admin_client_id`). Keycloak allows the device grant on the public admin client, and the bundled setup script enables it for `atryum-admin`. Auth0 only allows the device grant on **Native** applications: create one (Applications → Create Application → Native), open Settings → Advanced Settings → Grant Types, enable **Device Code** and **Refresh Token**, and set `cli_client_id` to its client id. The application needs no callback URLs.
 

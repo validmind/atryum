@@ -54,6 +54,9 @@ type service interface {
 	Events(ctx context.Context, invocationID string, filter invocation.EventListFilter) (invocation.EventListResponse, error)
 	Approve(ctx context.Context, invocationID string, actorID string) error
 	Deny(ctx context.Context, invocationID string, message string, actorID string) error
+	// Atomically runs fn in one transaction where the service has one;
+	// Approve, Deny and repository writes made with fn's ctx join it.
+	Atomically(ctx context.Context, fn func(ctx context.Context) error) error
 	Submit(ctx context.Context, req invocation.ExternalSubmitRequest) (invocation.InvocationResponse, error)
 	CreateSession(ctx context.Context, req invocation.CreateSessionRequest, agentID string) (invocation.SessionResponse, error)
 	RecordExecution(ctx context.Context, invocationID string, update invocation.ExternalExecutionUpdate) (invocation.InvocationResponse, error)
@@ -63,10 +66,10 @@ type service interface {
 	GetPlan(ctx context.Context, id string) (invocation.Plan, error)
 	ListPlans(ctx context.Context, filter invocation.PlanListFilter) (invocation.PlanListResponse, error)
 	ListPlanRevisions(ctx context.Context, id string) ([]invocation.Plan, error)
-	ApprovePlan(ctx context.Context, id string, ttlSeconds int) (invocation.Plan, error)
-	DenyPlan(ctx context.Context, id string, message string) (invocation.Plan, error)
-	RequestPlanRevision(ctx context.Context, id string, feedback string) (invocation.Plan, error)
-	ExpirePlan(ctx context.Context, id string) (invocation.Plan, error)
+	ApprovePlan(ctx context.Context, id string, ttlSeconds int, actorID string) (invocation.Plan, error)
+	DenyPlan(ctx context.Context, id string, message string, actorID string) (invocation.Plan, error)
+	RequestPlanRevision(ctx context.Context, id string, feedback string, actorID string) (invocation.Plan, error)
+	ExpirePlan(ctx context.Context, id string, actorID string) (invocation.Plan, error)
 	CancelPlan(ctx context.Context, id string) (invocation.Plan, error)
 	PlanEvents(ctx context.Context, id string, filter invocation.EventListFilter) (invocation.EventListResponse, error)
 	PlansEnabled() bool
@@ -200,6 +203,12 @@ type Handler struct {
 	operatorToken         string
 	authValidator         *auth.Validator
 	apiKeyAuth            auth.APIKeyConfig
+	// publicHTTPS: public_base_url is https, so browsers reach Atryum over
+	// HTTPS even when a proxy forwards plain HTTP without X-Forwarded-Proto.
+	publicHTTPS bool
+	// Request body limits (see SetRequestBodyLimits); zero is the default.
+	maxRequestBody    int64
+	maxAPIRequestBody int64
 
 	// Identity model (see SetIdentityStores / SetAuthz). keyResolver
 	// authenticates atr_ API keys on the agent runtime routes; authorizer
@@ -291,13 +300,15 @@ type PolicyUpdateRequest struct {
 
 type ApproveRequest struct {
 	CreateRule *OperatorRuleInput `json:"create_rule,omitempty"`
-	ActorID    string             `json:"actor_id,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type DenyRequest struct {
 	Message    string             `json:"message,omitempty"`
 	CreateRule *OperatorRuleInput `json:"create_rule,omitempty"`
-	ActorID    string             `json:"actor_id,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 // OperatorServer is the operator API's view of an upstream MCP server.
@@ -645,9 +656,9 @@ func toStoreManagedAgentBindings(agentCUID string, bindings []OperatorManagedAge
 
 // agentIDConflict returns the first of agentIDs that already names another
 // agent, as one of its aliases or as the Claude Managed Agent bound to it,
-// and that agent's name. Agents resolve by alias before binding, so an alias
-// on a bound Claude agent ID would take over that agent's calls, rules and
-// charter.
+// and that agent's name. A binding wins over an alias when Atryum resolves
+// an agent, so such an alias would do nothing; it is refused so that each ID
+// names one agent.
 func (h *Handler) agentIDConflict(ctx context.Context, excludeID string, agentIDs []string) (conflictID, ownerName string, err error) {
 	conflictID, ownerName, err = h.agentsRepo.CheckAgentIDConflict(ctx, excludeID, agentIDs)
 	if err != nil || conflictID != "" || h.managedAgentBindings == nil {
@@ -709,9 +720,9 @@ func (h *Handler) claimManagedAgentBindings(ctx context.Context, agentCUID strin
 	if h.managedAgents == nil {
 		return nil, fmt.Errorf("managed agents bridge not configured (set [managed_agents].api_key)")
 	}
-	// An alias wins over a binding when Atryum resolves an agent, so a Claude
-	// agent ID another agent has as an alias can't be bound here unless force
-	// (admin only) takes the alias off that agent. The returned IDs are the
+	// A Claude agent ID another agent has as an alias can't be bound here
+	// unless force (admin only) takes the alias off that agent, so each ID
+	// names one agent. The returned IDs are the
 	// ones to drop; the caller does that once its own writes have succeeded,
 	// so a failed write doesn't leave the other agent without its aliases.
 	ids := make([]string, 0, len(bindings))
@@ -1092,6 +1103,23 @@ func (h *Handler) RequireOperatorToken(token string) {
 	h.operatorToken = token
 }
 
+// SetPublicBaseURL records the browser-facing URL (public_base_url). When it
+// is https, the operator cookie is always Secure, whatever scheme the request
+// reached Atryum with.
+func (h *Handler) SetPublicBaseURL(publicBaseURL string) {
+	u, err := url.Parse(strings.TrimSpace(publicBaseURL))
+	h.publicHTTPS = err == nil && strings.EqualFold(u.Scheme, "https")
+}
+
+// operatorCookieSecure reports whether the operator cookie set in answer to r
+// gets the Secure attribute: when r came over HTTPS, or public_base_url is
+// https. Plain HTTP with no https public_base_url (local development on
+// http://localhost) leaves it off, since a browser drops a Secure cookie set
+// over plain HTTP on any host but localhost.
+func (h *Handler) operatorCookieSecure(r *http.Request) bool {
+	return h.publicHTTPS || auth.RequestIsHTTPS(r)
+}
+
 // operatorTokenActive reports whether the operator token is what guards the
 // operator API (no admin auth, no debug skip, a token set).
 func (h *Handler) operatorTokenActive() bool {
@@ -1279,26 +1307,30 @@ func (h *Handler) Routes() http.Handler {
 		mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 		mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 		mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-		mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
+		mux.Handle("/api/v1/external/sessions", limitBody(h.apiRequestBodyLimit(), h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
 		for _, register := range h.extraRoutes {
 			register(mux)
 		}
-		return mux
+		return limitBody(h.requestBodyLimit(), mux)
 	}
 	operatorAuthMW := auth.OperatorMiddleware(h.authValidator, h.apiKeyAuth, auth.MiddlewareOptions{SkipVerify: h.authDebugSkip, DebugLogIdentity: h.debug, OperatorToken: h.operatorToken}, h.userProvisioner)
+	// small: the operator and agent-management API takes small JSON bodies.
+	small := func(next http.Handler) http.Handler {
+		return limitBody(h.apiRequestBodyLimit(), next)
+	}
 	// operator: authenticated + admin role (the historical operator API).
 	operator := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(auth.RequireAdmin(fn))
+		return small(operatorAuthMW(auth.RequireAdmin(fn)))
 	}
 	// member: authenticated, any role; the handler authorizes per resource.
 	member := func(fn http.HandlerFunc) http.Handler {
-		return operatorAuthMW(fn)
+		return small(operatorAuthMW(fn))
 	}
 	mux.HandleFunc("/mcp", h.mcpRootNotFound)
 	mux.Handle("/mcp/", mcpHandler)
 	mux.Handle("/api/v1/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.invocations)))
 	mux.HandleFunc("/api/v1/auth/config", h.authConfig)
-	mux.HandleFunc("/api/v1/auth/operator-token", h.operatorTokenSession)
+	mux.Handle("/api/v1/auth/operator-token", limitBody(operatorTokenBodyLimit, http.HandlerFunc(h.operatorTokenSession)))
 	mux.Handle("/api/v1/review/invocations", operator(h.reviewInvocations))
 	mux.Handle("/api/v1/review/invocations/stream", operator(h.reviewInvocationStream))
 	mux.Handle("/api/v1/review/invocations/", operator(h.reviewInvocationDetail))
@@ -1325,12 +1357,12 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("/api/v1/managed-agents/sessions/", operator(h.operatorManagedAgentSessionDetail))
 	mux.Handle("/api/v1/managed-agents/sessions", operator(h.operatorManagedAgentSessions))
 	agentRulesHandler := h.agentRuntimeHandler(http.HandlerFunc(h.agentRules))
-	mux.Handle("/api/v1/agent/rules", agentRulesHandler)
+	mux.Handle("/api/v1/agent/rules", small(agentRulesHandler))
 	mux.Handle("/api/v1/external/invocations", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocations)))
 	mux.Handle("/api/v1/external/invocations/", h.agentRuntimeHandler(http.HandlerFunc(h.externalInvocationDetail)))
-	mux.Handle("/api/v1/external/sessions", h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions)))
-	mux.Handle("/api/v1/external/plans", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans)))
-	mux.Handle("/api/v1/external/plans/", h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail)))
+	mux.Handle("/api/v1/external/sessions", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalSessions))))
+	mux.Handle("/api/v1/external/plans", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlans))))
+	mux.Handle("/api/v1/external/plans/", small(h.agentRuntimeHandler(http.HandlerFunc(h.externalPlanDetail))))
 	mux.Handle("/api/v1/plans", operator(h.reviewPlans))
 	mux.Handle("/api/v1/plans/stream", operator(h.reviewPlanStream))
 	mux.Handle("/api/v1/plans/", operator(h.reviewPlanDetail))
@@ -1347,7 +1379,8 @@ func (h *Handler) Routes() http.Handler {
 	for _, register := range h.authenticatedRoutes {
 		register(mux, operatorAuthMW)
 	}
-	return mux
+	// The ceiling covers every route, an embedder's included.
+	return limitBody(h.requestBodyLimit(), mux)
 }
 
 // RequireAgentIdentity makes every agent route reject a request without a
@@ -1492,7 +1525,8 @@ func (h *Handler) mcpRootNotFound(w http.ResponseWriter, _ *http.Request) {
 
 // operatorTokenSession signs the browser in with the operator token (POST
 // {"token": "..."}) or out (DELETE). Signing in stores the token in an
-// HttpOnly, SameSite=Strict cookie that the operator API accepts.
+// HttpOnly, SameSite=Strict cookie, Secure over HTTPS (operatorCookieSecure),
+// that the operator API accepts.
 func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 	if !h.operatorTokenActive() {
 		writeError(w, http.StatusNotFound, "operator token sign-in is not enabled")
@@ -1503,7 +1537,8 @@ func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token string `json:"token"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		// The route limits the body to operatorTokenBodyLimit.
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -1511,10 +1546,10 @@ func (h *Handler) operatorTokenSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "invalid operator token")
 			return
 		}
-		auth.SetOperatorTokenCookie(w, r, h.operatorToken)
+		auth.SetOperatorTokenCookie(w, h.operatorToken, h.operatorCookieSecure(r))
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
-		auth.ClearOperatorTokenCookie(w, r)
+		auth.ClearOperatorTokenCookie(w, h.operatorCookieSecure(r))
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1532,7 +1567,7 @@ func (h *Handler) operatorTokenLink(next http.Handler) http.Handler {
 			return
 		}
 		if auth.OperatorTokenMatches(token, h.operatorToken) {
-			auth.SetOperatorTokenCookie(w, r, h.operatorToken)
+			auth.SetOperatorTokenCookie(w, h.operatorToken, h.operatorCookieSecure(r))
 		}
 		clean := *r.URL
 		q := clean.Query()
@@ -1686,7 +1721,7 @@ func (h *Handler) agentRules(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.buildAgentRulesResponse(r.Context(), agentID, stableAgentID, server, tool)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1778,7 +1813,7 @@ func (h *Handler) handleAtryumRulesToolCall(w http.ResponseWriter, r *http.Reque
 
 	resp, err := h.buildAgentRulesResponse(r.Context(), agentID, stableAgentID, server, tool)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	body, err := json.MarshalIndent(resp, "", "  ")
@@ -1834,9 +1869,9 @@ func newAgentRulesResponse(agentID, server, tool string) AgentRulesResponse {
 // agents.id that rules are scoped by. It mirrors the lookup order of the
 // enforcement path (agentsLookupAdapter in pkg/atryum): key-authenticated
 // agents carry agents.id itself as their identity, so the primary key is
-// tried before the legacy agent_ids alias list. Keeping both paths in step
-// matters because this one feeds the advisory /agent/rules response and the
-// MCP tools/list policy annotations; if they diverged an agent would be told
+// tried first, then a Claude Managed Agent binding, then the legacy agent_ids
+// alias list. Keeping both paths in step matters because this one feeds the
+// advisory /agent/rules response and the MCP tools/list policy annotations; if they diverged an agent would be told
 // one disposition and enforced another.
 func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string) string {
 	if h.agentsRepo == nil {
@@ -1845,6 +1880,13 @@ func (h *Handler) resolveAgentRecordForRules(ctx context.Context, agentID string
 	if agentID != "" {
 		if rec, err := h.agentsRepo.Get(ctx, agentID); err == nil && rec.ID != "" {
 			return rec.ID
+		}
+		if h.managedAgentBindings != nil {
+			if binding, err := h.managedAgentBindings.GetByClaudeAgentID(ctx, "", agentID); err == nil {
+				if rec, err := h.agentsRepo.Get(ctx, binding.AgentCUID); err == nil && rec.ID != "" {
+					return rec.ID
+				}
+			}
 		}
 		if rec, err := h.agentsRepo.GetByAgentID(ctx, agentID); err == nil {
 			return rec.ID
@@ -1923,17 +1965,20 @@ func (h *Handler) handleInvocation(w http.ResponseWriter, r *http.Request, serve
 	}
 	resp, err := h.svc.Invoke(r.Context(), req)
 	if err != nil {
-		writeError(w, submitErrorStatus(err), err.Error())
+		writePublicError(w, r, submitErrorStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // submitErrorStatus is 409 for an idempotency key reused for a different
-// request, else 400.
+// request, 403 for a disabled agent, else 400.
 func submitErrorStatus(err error) int {
-	if errors.Is(err, invocation.ErrIdempotencyConflict) {
+	switch {
+	case errors.Is(err, invocation.ErrIdempotencyConflict):
 		return http.StatusConflict
+	case errors.Is(err, invocation.ErrAgentDisabled):
+		return http.StatusForbidden
 	}
 	return http.StatusBadRequest
 }
@@ -1942,6 +1987,9 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	started := time.Now()
 	var req mcp.Envelope
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if writeIfBodyTooLarge(w, r, err) {
+			return
+		}
 		h.writeRPCError(w, nil, -32700, "parse error")
 		return
 	}
@@ -1988,7 +2036,7 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 	case "tools/list":
 		tools, err := h.svc.ListTools(r.Context(), server)
 		if err != nil {
-			h.writeRPCError(w, req.ID, -32000, err.Error())
+			h.writePublicRPCError(w, r, req.ID, -32000, err)
 			return
 		}
 		_ = h.emitTraceEvent(r.Context(), server, "mcp.tools.list", map[string]any{"tool_count": len(tools), "request_id": requestID})
@@ -2055,7 +2103,7 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 		}
 		resp, err := h.svc.Invoke(r.Context(), toolReq)
 		if err != nil {
-			h.writeRPCError(w, req.ID, -32000, err.Error())
+			h.writePublicRPCError(w, r, req.ID, -32000, err)
 			return
 		}
 		tracePayload := map[string]any{"request_id": requestID, "status": resp.Status, "invocation_id": resp.InvocationID, "tool": params.Name}
@@ -2070,6 +2118,16 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 		}
 		h.writeRPCResult(w, req.ID, normalizeToolCallResult(resp.Result, false))
 	default:
+		// Forwarded methods reach the upstream without Invoke, so they check
+		// the agent here: a disabled agent is refused as its tool calls are.
+		if err := h.refuseDisabledAgent(r.Context()); err != nil {
+			if req.IsNotification() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			h.writeRPCErrorStatus(w, http.StatusForbidden, req.ID, -32000, err.Error())
+			return
+		}
 		forwarded, forwardedOK := h.forwardProxyEnvelope(r.Context(), server, req, protocolVersion)
 		if !forwardedOK {
 			if req.IsNotification() {
@@ -2137,7 +2195,7 @@ func (h *Handler) handleMCPPlanSubmit(w http.ResponseWriter, r *http.Request, id
 	}
 	plan, err := h.svc.SubmitPlan(r.Context(), planReq)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	body, err := json.MarshalIndent(plan, "", "  ")
@@ -2163,7 +2221,11 @@ func (h *Handler) handleMCPPlanGet(w http.ResponseWriter, r *http.Request, id js
 	}
 	plan, err := h.svc.GetPlan(r.Context(), planID)
 	if err != nil {
-		h.writeRPCError(w, id, -32000, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			h.writeRPCError(w, id, -32000, "plan not found")
+			return
+		}
+		h.writePublicRPCError(w, r, id, -32000, err)
 		return
 	}
 	// Match the external polling endpoint's ownership check. In authenticated
@@ -2201,7 +2263,7 @@ func (h *Handler) agentIDs(w http.ResponseWriter, r *http.Request) {
 	}
 	records, err := h.agentsRepo.ListEnabled(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	ids := agentIDsFromRecords(records)
@@ -2264,7 +2326,7 @@ func (h *Handler) invocationsByAgentID(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.List(r.Context(), filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -2293,7 +2355,7 @@ func (h *Handler) invocationsByVMCUID(w http.ResponseWriter, r *http.Request) {
 	}
 	record, err := h.agentsRepo.GetByVMCUID(r.Context(), vmCUID)
 	if err != nil {
-		if err.Error() == "sql: no rows in result set" || strings.Contains(err.Error(), "no rows") {
+		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows") {
 			writeError(w, http.StatusNotFound, "no agent record found for vm_cuid")
 			return
 		}
@@ -2555,7 +2617,7 @@ func (h *Handler) reviewInvocations(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.List(r.Context(), filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -2633,45 +2695,13 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/approve")
 		id = strings.TrimSuffix(id, "/")
 		var req ApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.CreateRule != nil {
-			if err := validateRuleInput(*req.CreateRule); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			inv, err := h.svc.Get(r.Context(), id)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			anchorID := ""
-			if inv.MatchedRuleID != nil {
-				anchorID = *inv.MatchedRuleID
-			}
-			enabled := true
-			if req.CreateRule.Enabled != nil {
-				enabled = *req.CreateRule.Enabled
-			}
-			newRule := store.Rule{
-				ID:              "rule_" + newUUID(),
-				Action:          req.CreateRule.Action,
-				ServerPatterns:  normalizePatternSlice(req.CreateRule.ServerPatterns),
-				ToolPatterns:    normalizePatternSlice(req.CreateRule.ToolPatterns),
-				ModelConfigCUID: req.CreateRule.ModelConfigCUID,
-				AgentCUIDs:      normalizePatternSlice(req.CreateRule.AgentCUIDs),
-				Description:     req.CreateRule.Description,
-				Enabled:         enabled,
-			}
-			if err := h.rulesRepo.InsertBefore(r.Context(), anchorID, newRule); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		if err := h.svc.Approve(r.Context(), id, req.ActorID); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		actor := reviewActor(r, req.ActorID)
+		h.decideInvocation(w, r, id, req.CreateRule, func(ctx context.Context) error {
+			return h.svc.Approve(ctx, id, actor)
+		})
 		return
 	}
 	if strings.HasSuffix(trimmed, "/summarize") {
@@ -2692,45 +2722,13 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		id := strings.TrimSuffix(trimmed, "/deny")
 		id = strings.TrimSuffix(id, "/")
 		var req DenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.CreateRule != nil {
-			if err := validateRuleInput(*req.CreateRule); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			inv, err := h.svc.Get(r.Context(), id)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			anchorID := ""
-			if inv.MatchedRuleID != nil {
-				anchorID = *inv.MatchedRuleID
-			}
-			enabled := true
-			if req.CreateRule.Enabled != nil {
-				enabled = *req.CreateRule.Enabled
-			}
-			newRule := store.Rule{
-				ID:              "rule_" + newUUID(),
-				Action:          req.CreateRule.Action,
-				ServerPatterns:  normalizePatternSlice(req.CreateRule.ServerPatterns),
-				ToolPatterns:    normalizePatternSlice(req.CreateRule.ToolPatterns),
-				ModelConfigCUID: req.CreateRule.ModelConfigCUID,
-				AgentCUIDs:      normalizePatternSlice(req.CreateRule.AgentCUIDs),
-				Description:     req.CreateRule.Description,
-				Enabled:         enabled,
-			}
-			if err := h.rulesRepo.InsertBefore(r.Context(), anchorID, newRule); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		if err := h.svc.Deny(r.Context(), id, req.Message, req.ActorID); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeOptionalJSON(w, r, &req) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		actor := reviewActor(r, req.ActorID)
+		h.decideInvocation(w, r, id, req.CreateRule, func(ctx context.Context) error {
+			return h.svc.Deny(ctx, id, req.Message, actor)
+		})
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -2747,6 +2745,122 @@ func (h *Handler) reviewInvocationDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// reviewActor names the person behind a review decision for its audit
+// record: the signed-in reviewer's email, else their user ID. A body's
+// actor_id is honored only from the machine key, the trusted server-to-server
+// caller (such as a product that embeds Atryum and signs its own reviewers
+// in), which forwards the reviewer it authenticated. Anyone else's actor_id
+// is ignored, and a principal with no identity of its own (the operator
+// token, or auth turned off) records no actor.
+func reviewActor(r *http.Request, supplied string) string {
+	p, ok := authz.PrincipalFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	if p.Method == authz.MethodMachineKey {
+		return strings.TrimSpace(supplied)
+	}
+	if email := strings.TrimSpace(p.Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(p.UserID)
+}
+
+// decideInvocation records a review decision, plus the rule the reviewer
+// asked to create with it, in one transaction: if the decision fails (the
+// call was already decided, say) the rule is not kept, and if the rule
+// cannot be saved the decision is rolled back. The decision runs first so
+// that, on a service without transactions, a refused decision still leaves
+// no rule behind.
+func (h *Handler) decideInvocation(w http.ResponseWriter, r *http.Request, id string, input *OperatorRuleInput, decide func(ctx context.Context) error) {
+	var newRule *store.Rule
+	anchorID := ""
+	if input != nil {
+		if err := validateRuleInput(*input); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		inv, err := h.svc.Get(r.Context(), id)
+		if err != nil {
+			writeDecisionError(w, id, err)
+			return
+		}
+		if inv.MatchedRuleID != nil {
+			anchorID = *inv.MatchedRuleID
+		}
+		enabled := true
+		if input.Enabled != nil {
+			enabled = *input.Enabled
+		}
+		newRule = &store.Rule{
+			ID:              "rule_" + newUUID(),
+			Action:          input.Action,
+			ServerPatterns:  normalizePatternSlice(input.ServerPatterns),
+			ToolPatterns:    normalizePatternSlice(input.ToolPatterns),
+			ModelConfigCUID: input.ModelConfigCUID,
+			AgentCUIDs:      normalizePatternSlice(input.AgentCUIDs),
+			Description:     input.Description,
+			Enabled:         enabled,
+		}
+	}
+	var ruleErr error
+	err := h.svc.Atomically(r.Context(), func(ctx context.Context) error {
+		if err := decide(ctx); err != nil {
+			return err
+		}
+		if newRule == nil {
+			return nil
+		}
+		if err := h.rulesRepo.InsertBefore(ctx, anchorID, *newRule); err != nil {
+			ruleErr = err
+			return err
+		}
+		return nil
+	})
+	if ruleErr != nil {
+		log.Printf("review decision on %s: save rule: %v", id, ruleErr)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err != nil {
+		writeDecisionError(w, id, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// writePlanDecisionError answers a failed plan decision or cancellation: a
+// plan that another request decided, cancelled, revised or expired first is
+// 409 Conflict, a missing plan 404, anything else 400 as before.
+func writePlanDecisionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, invocation.ErrPlanConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+// writeDecisionError answers a failed review decision: a call that is not
+// pending any more or does not exist is the caller's 400, as before; anything
+// else (a store or transaction failure, such as a Postgres serialization
+// failure) is the server's 500, logged and without the store's text.
+func writeDecisionError(w http.ResponseWriter, id string, err error) {
+	if errors.Is(err, invocation.ErrNotPending) || errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, invocation.ErrPlanStepTaken) {
+		// The call is held on a plan step another call has since run.
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	log.Printf("review decision on %s: %v", id, err)
+	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
 // SummarizeInvocationRequest is the JSON body accepted by
@@ -3021,23 +3135,43 @@ func (h *Handler) operatorServerDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// oauthCallback is where an upstream MCP server's login sends the browser
+// back. It needs no credentials, so the page it shows never carries the
+// failure's detail: that is logged, and the console shows it on the server.
 func (h *Handler) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	errText := strings.TrimSpace(r.URL.Query().Get("error"))
 	resp, err := h.serverSvc.CompleteConnect(r.Context(), state, code, errText)
 	if err != nil {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`<html><body><h1>OAuth connect failed</h1><p>` + escapeHTMLString(err.Error()) + `</p><script>window.close && window.close()</script></body></html>`))
+		status, message := http.StatusBadRequest, "The sign-in could not be completed. Return to Atryum and connect again."
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			status, message = http.StatusNotFound, "This sign-in is unknown or has expired. Return to Atryum and connect again."
+		case isStoreError(err):
+			status = http.StatusInternalServerError
+		}
+		log.Printf("[mcp-auth] oauth callback failed status=%d err=%v", status, err)
+		writeOAuthCallbackPage(w, status, "OAuth connect failed", message)
+		return
+	}
+	if resp.Status == "failed" {
+		// CompleteConnect recorded why on the connect session and the
+		// server's status, where the console shows it.
+		writeOAuthCallbackPage(w, http.StatusOK, "OAuth connect failed", "Return to Atryum to see why and connect again.")
 		return
 	}
 	message := "OAuth connect completed. You can return to Atryum."
 	if resp.Message != nil {
 		message = *resp.Message
 	}
+	writeOAuthCallbackPage(w, http.StatusOK, "OAuth connect complete", message)
+}
+
+func writeOAuthCallbackPage(w http.ResponseWriter, status int, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(`<html><body><h1>OAuth connect complete</h1><p>` + escapeHTMLString(message) + `</p><script>window.close && window.close()</script></body></html>`))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`<html><body><h1>` + escapeHTMLString(title) + `</h1><p>` + escapeHTMLString(message) + `</p><script>window.close && window.close()</script></body></html>`))
 }
 
 func (h *Handler) operatorPolicy(w http.ResponseWriter, r *http.Request) {
@@ -3776,12 +3910,20 @@ func (h *Handler) operatorAgents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, AgentListResponse{Items: items})
 
 	case http.MethodPost:
-		// Any authenticated user may create an agent; the creator becomes its
-		// first member (owner). Admins create unowned agents unless they are
-		// also a real user, in which case they are added like anyone else.
+		// Creating an agent sets the charter its calls are judged against,
+		// the runtime agent IDs it answers to and whether it is enabled, and
+		// its creator becomes its owner, who can issue its keys. So it takes
+		// ActionAgentCreate, which authz.Default grants to admins only; an
+		// embedding authorizer may grant it to others. It is checked before
+		// the body is read, so a refused request changes nothing. Admins
+		// create unowned agents unless they are also a real user, in which
+		// case they are added like anyone else.
 		principal, ok := authz.PrincipalFromContext(r.Context())
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthenticated")
+			return
+		}
+		if !h.can(w, r, authz.ActionAgentCreate, authz.Resource{}) {
 			return
 		}
 		var req OperatorAgentCreateInput
@@ -4116,6 +4258,20 @@ func (h *Handler) operatorAgentDetail(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, "agent not found")
 			return
 		}
+		// Deleting an agent drops its Claude Managed Agent bindings with it,
+		// which disconnects them as a PATCH that removes them would, so it is
+		// an admin's call too.
+		if h.managedAgentBindings != nil && !h.isAdmin(r) {
+			bound, err := h.managedAgentBindings.ListByAgent(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to check Claude Managed Agent bindings")
+				return
+			}
+			if len(bound) > 0 {
+				writeError(w, http.StatusForbidden, errManagedAgentsAdminOnly)
+				return
+			}
+		}
 		if record.VMOrganizationCUID != "" {
 			writeError(w, http.StatusConflict, "synced agents are managed by ValidMind; change the org or record type in settings to remove them")
 			return
@@ -4403,7 +4559,7 @@ func (s *ServerOperatorService) Upsert(ctx context.Context, name string, req Ope
 		upstream.OAuthClientRegistration = mcp.ClientRegistrationUnknown
 	}
 
-	prepared, prepareErr := authprovider.Prepare(ctx, authprovider.NewRegistry(), upstream)
+	prepared, prepareErr := authprovider.Prepare(ctx, authprovider.NewRegistryFor(s.client.Network()), upstream)
 	if prepareErr == nil {
 		upstream = prepared
 	}
@@ -4604,7 +4760,7 @@ func (s *ServerOperatorService) StartConnect(ctx context.Context, name string, a
 	if err != nil {
 		return OAuthConnectStartResponse{}, err
 	}
-	registry := authprovider.NewRegistry()
+	registry := authprovider.NewRegistryFor(s.client.Network())
 	provider, err := registry.Get(upstream.OAuthProviderID)
 	if err != nil {
 		provider, err = registry.Detect(ctx, upstream)
@@ -4699,7 +4855,7 @@ func (s *ServerOperatorService) CompleteConnect(ctx context.Context, state strin
 	if err != nil {
 		return fail(nil, fmt.Errorf("load server %q: %w", session.ServerName, err))
 	}
-	registry := authprovider.NewRegistry()
+	registry := authprovider.NewRegistryFor(s.client.Network())
 	provider, providerErr := registry.Get(upstream.OAuthProviderID)
 	if providerErr != nil {
 		provider, providerErr = registry.Detect(ctx, upstream)
@@ -4777,7 +4933,7 @@ func (h *Handler) externalInvocations(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.svc.Submit(r.Context(), req)
 	if err != nil {
-		writeError(w, submitErrorStatus(err), err.Error())
+		writePublicError(w, r, submitErrorStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -4802,8 +4958,7 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req invocation.CreateSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeError(w, http.StatusBadRequest, "invalid json")
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	agentID := auth.AgentIDFromContext(r.Context())
@@ -4812,7 +4967,7 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.svc.CreateSession(r.Context(), req, agentID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writePublicError(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
@@ -4821,14 +4976,26 @@ func (h *Handler) externalSessions(w http.ResponseWriter, r *http.Request) {
 // PlanApproveRequest optionally overrides the pass TTL the agent requested.
 type PlanApproveRequest struct {
 	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type PlanDenyRequest struct {
 	Message string `json:"message,omitempty"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 type PlanReviseRequest struct {
 	Feedback string `json:"feedback"`
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
+}
+
+// PlanExpireRequest is the optional body of a plan's expire route.
+type PlanExpireRequest struct {
+	// ActorID is honored only from the machine key; see reviewActor.
+	ActorID string `json:"actor_id,omitempty"`
 }
 
 // PlanDetailResponse is the review detail view: the plan plus its direct revisions.
@@ -4871,7 +5038,15 @@ func (h *Handler) externalPlans(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := h.svc.SubmitPlan(r.Context(), req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, invocation.ErrAgentDisabled) {
+			status = http.StatusForbidden
+		}
+		if errors.Is(err, invocation.ErrPlanConflict) {
+			// revision_of names a plan decided or cancelled meanwhile.
+			status = http.StatusConflict
+		}
+		writePublicError(w, r, status, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)
@@ -4903,11 +5078,7 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/cancel"), "/")
 		existing, err := h.svc.GetPlan(r.Context(), id)
 		if err != nil {
-			status := http.StatusBadRequest
-			if err == sql.ErrNoRows {
-				status = http.StatusNotFound
-			}
-			writeError(w, status, err.Error())
+			writeLookupError(w, r, err)
 			return
 		}
 		// 404 (not 403) on ownership mismatch so callers cannot probe for
@@ -4918,11 +5089,13 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := h.svc.CancelPlan(r.Context(), id)
 		if err != nil {
+			// A plan past cancelling (or cancelled meanwhile) is the agent's
+			// to know; a store failure is not.
 			status := http.StatusBadRequest
-			if err == sql.ErrNoRows {
-				status = http.StatusNotFound
+			if errors.Is(err, invocation.ErrPlanConflict) {
+				status = http.StatusConflict
 			}
-			writeError(w, status, err.Error())
+			writePublicError(w, r, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -4932,13 +5105,11 @@ func (h *Handler) externalPlanDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// A path the route doesn't serve, such as {id}/events, is looked up as a
+	// plan ID and answered like any unknown plan.
 	plan, err := h.svc.GetPlan(r.Context(), trimmed)
 	if err != nil {
-		status := http.StatusInternalServerError
-		if err == sql.ErrNoRows {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err.Error())
+		writeLookupError(w, r, err)
 		return
 	}
 	if !planOwnedByCaller(r, plan) {
@@ -5040,10 +5211,12 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/approve"), "/")
 		var req PlanApproveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
+		plan, err := h.svc.ApprovePlan(r.Context(), id, req.TTLSeconds, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5056,10 +5229,12 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/deny"), "/")
 		var req PlanDenyRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
+		plan, err := h.svc.DenyPlan(r.Context(), id, req.Message, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5072,14 +5247,16 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/revise"), "/")
 		var req PlanReviseRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
 		if strings.TrimSpace(req.Feedback) == "" {
 			writeError(w, http.StatusBadRequest, "feedback is required")
 			return
 		}
-		plan, err := h.svc.RequestPlanRevision(r.Context(), id, req.Feedback)
+		plan, err := h.svc.RequestPlanRevision(r.Context(), id, req.Feedback, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5091,9 +5268,13 @@ func (h *Handler) reviewPlanDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(trimmed, "/expire"), "/")
-		plan, err := h.svc.ExpirePlan(r.Context(), id)
+		var req PlanExpireRequest
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
+		plan, err := h.svc.ExpirePlan(r.Context(), id, reviewActor(r, req.ActorID))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writePlanDecisionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -5241,11 +5422,11 @@ func (h *Handler) externalInvocationDetail(w http.ResponseWriter, r *http.Reques
 			// non-owning caller can't distinguish "doesn't exist" from
 			// "exists but belongs to another agent" (existence would
 			// otherwise leak through the error path).
-			if err == sql.ErrNoRows || errors.Is(err, invocation.ErrNotOwner) {
-				writeError(w, http.StatusNotFound, "not found")
+			if errors.Is(err, invocation.ErrNotOwner) {
+				writeError(w, http.StatusNotFound, publicNotFoundMessage)
 				return
 			}
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeLookupError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -5261,12 +5442,12 @@ func (h *Handler) externalInvocationDetail(w http.ResponseWriter, r *http.Reques
 			switch {
 			case err == sql.ErrNoRows:
 				status = http.StatusNotFound
-			case errors.Is(err, invocation.ErrNotOwner):
+			case errors.Is(err, invocation.ErrNotOwner), errors.Is(err, invocation.ErrNotExternal):
 				status = http.StatusForbidden
 			case errors.Is(err, invocation.ErrInvalidTransition):
 				status = http.StatusConflict
 			}
-			writeError(w, status, err.Error())
+			writePublicError(w, r, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -5364,6 +5545,9 @@ func validateUpstream(upstream mcp.Upstream) error {
 		if upstream.Command == "" {
 			return fmt.Errorf("command is required for stdio mode")
 		}
+		if err := mcp.CheckStdioPassthrough(upstream.Name, upstream.Env); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported mode %q", upstream.Mode)
 	}
@@ -5456,6 +5640,24 @@ func inferServerStatus(upstream mcp.Upstream) mcp.ServerStatus {
 func (h *Handler) writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	body, _ := json.Marshal(result)
 	writeJSON(w, http.StatusOK, jsonRPCResponse{JSONRPC: "2.0", ID: id, Result: body})
+}
+
+// disabledAgentRefuser is the service's check that the calling identity does
+// not resolve to a disabled agent.
+type disabledAgentRefuser interface {
+	RefuseDisabledAgent(ctx context.Context, agentID string) error
+}
+
+var _ disabledAgentRefuser = (*invocation.Service)(nil)
+
+// refuseDisabledAgent returns invocation.ErrAgentDisabled when the calling
+// identity resolves to a disabled agent, and nil when the service can't tell.
+func (h *Handler) refuseDisabledAgent(ctx context.Context) error {
+	refuser, ok := h.svc.(disabledAgentRefuser)
+	if !ok {
+		return nil
+	}
+	return refuser.RefuseDisabledAgent(ctx, auth.AgentIDFromContext(ctx))
 }
 
 func (h *Handler) forwardProxyEnvelope(ctx context.Context, server string, envelope mcp.Envelope, protocolVersion string) (mcp.ForwardResult, bool) {
@@ -5751,5 +5953,5 @@ func (h *Handler) debugf(format string, args ...any) {
 	if !h.debug {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	log.Print("[mcp] " + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }

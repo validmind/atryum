@@ -7,15 +7,29 @@
 # Each step has a comment showing the equivalent admin-UI path, so this script
 # doubles as executable documentation for the manual setup.
 #
+# This realm is for local demos only. It is not a production identity
+# provider: the demo users have known passwords and the token lifespans are
+# long. Use your organization's IdP for anything beyond a local demo.
+#
 # Usage:
-#   docker compose up -d keycloak
-#   ./keycloak/setup-realm.sh
+#   KEYCLOAK_ADMIN_PASSWORD=... docker compose --profile dev up -d keycloak
+#   KC_PASSWORD=... ./keycloak/setup-realm.sh
 #
 # Env overrides:
 #   KC_URL       (default http://localhost:8089)
 #   KC_ADMIN     (default admin)
-#   KC_PASSWORD  (default admin)
+#   KC_PASSWORD  (required, no default) — the Keycloak bootstrap admin password
+#                                            (KEYCLOAK_ADMIN_PASSWORD in compose)
 #   REALM        (default atryum)
+#   ADMIN_ROLE   (default atryum-admin)  — realm role that grants the
+#                                            atryum_admin claim
+#   DEMO_ADMIN_USER
+#                (default admin)         — realm user that gets ADMIN_ROLE
+#   DEMO_ADMIN_PASSWORD
+#                (default KC_PASSWORD)   — that user's password
+#   ALLOW_ANONYMOUS_DCR
+#                (default false)         — true lets any client register
+#                                            itself without credentials
 #   KC_SETUP_SKIP_IF_REALM_EXISTS
 #                (default false)         — exit without reconciling settings
 #                                            when REALM already exists
@@ -35,8 +49,12 @@ set -euo pipefail
 
 KC_URL="${KC_URL:-http://localhost:8089}"
 KC_ADMIN="${KC_ADMIN:-admin}"
-KC_PASSWORD="${KC_PASSWORD:-admin}"
+KC_PASSWORD="${KC_PASSWORD:-}"
 REALM="${REALM:-atryum}"
+ADMIN_ROLE="${ADMIN_ROLE:-atryum-admin}"
+DEMO_ADMIN_USER="${DEMO_ADMIN_USER:-admin}"
+DEMO_ADMIN_PASSWORD="${DEMO_ADMIN_PASSWORD:-${KC_PASSWORD}}"
+ALLOW_ANONYMOUS_DCR="${ALLOW_ANONYMOUS_DCR:-false}"
 KC_SETUP_SKIP_IF_REALM_EXISTS="${KC_SETUP_SKIP_IF_REALM_EXISTS:-false}"
 CLIENT_ID="${CLIENT_ID:-atryum}"
 ADMIN_CLIENT_ID="${ADMIN_CLIENT_ID:-atryum-admin}"
@@ -65,12 +83,33 @@ need jq
 log() { printf "\033[1;36m==>\033[0m %s\n" "$*"; }
 warn() { printf "\033[1;33m!!\033[0m %s\n" "$*" >&2; }
 
-# Step 1 — UI: http://localhost:8089 → log in as admin/admin
+if [ -z "$KC_PASSWORD" ]; then
+  cat >&2 <<'EOF'
+KC_PASSWORD is required: set it to the Keycloak admin password
+(KEYCLOAK_ADMIN_PASSWORD when Keycloak runs from docker-compose.yml).
+There is no default password.
+EOF
+  exit 1
+fi
+
+# Step 1 — UI: http://localhost:8089 → log in as KC_ADMIN / KC_PASSWORD
 log "Acquiring admin token..."
-TOKEN=$(curl -fsS -X POST "${KC_URL}/realms/master/protocol/openid-connect/token" \
-  -d "client_id=admin-cli&grant_type=password&username=${KC_ADMIN}&password=${KC_PASSWORD}" \
-  | jq -r .access_token)
-[ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || { echo "admin login failed" >&2; exit 1; }
+TOKEN=$(curl -sS -X POST "${KC_URL}/realms/master/protocol/openid-connect/token" \
+  --data-urlencode "client_id=admin-cli" \
+  --data-urlencode "grant_type=password" \
+  --data-urlencode "username=${KC_ADMIN}" \
+  --data-urlencode "password=${KC_PASSWORD}" \
+  | jq -r '.access_token // empty')
+if [ -z "$TOKEN" ]; then
+  cat >&2 <<'EOF'
+Keycloak admin login failed. Check KC_ADMIN and KC_PASSWORD.
+Keycloak creates its admin account only on first start; if its data volume
+(keycloak_data) is older than the password you set, the old password still
+applies. Remove that volume to start over:
+  docker compose --profile dev down && docker volume rm <project>_keycloak_data
+EOF
+  exit 1
+fi
 
 api() {
   local method="$1" path="$2"; shift 2
@@ -241,6 +280,8 @@ SECRET=$(api GET "/${REALM}/clients/${ATRYUM_UUID}/client-secret" | jq -r .value
 #     http://localhost:8080
 #   Advanced → OAuth 2.0 Device Authorization Grant: ON
 #     (used by `atryum login` / `atryum setup claude`)
+#   Client scopes → Dedicated scope → Scope: "Full scope allowed": OFF
+#     (see step 4d)
 log "Ensuring public admin UI client '${ADMIN_CLIENT_ID}'..."
 ADMIN_UUID=$(api GET "/${REALM}/clients?clientId=${ADMIN_CLIENT_ID}" | jq -r '.[0].id // empty')
 
@@ -254,6 +295,7 @@ ADMIN_CLIENT_BODY=$(cat <<EOF
   "standardFlowEnabled": true,
   "implicitFlowEnabled": false,
   "directAccessGrantsEnabled": false,
+  "fullScopeAllowed": false,
   "redirectUris": ["${ADMIN_REDIRECT_URI_DEV}", "${ADMIN_REDIRECT_URI_EMBEDDED}"],
   "webOrigins": ["http://localhost:5174", "http://localhost:8080"],
   "attributes": {
@@ -273,55 +315,101 @@ else
     -d "$(echo "$ADMIN_CLIENT_BODY" | jq --arg id "$ADMIN_UUID" '. + {id:$id}')" >/dev/null
 fi
 
-# Step 4c — UI: Clients → atryum-admin → Client scopes → Dedicated scope
-#              → Mappers → Add mapper → By configuration → Hardcoded claim
+# Step 4c — UI: Realm roles → Create role → name "atryum-admin"
+#   Only users holding this role are Atryum admins. The setup script assigns
+#   it to the demo admin user (step 6b) and to nobody else.
+log "Ensuring realm role '${ADMIN_ROLE}'..."
+if [ "$(api GET "/${REALM}/roles/${ADMIN_ROLE}" -o /dev/null -w "%{http_code}")" != "200" ]; then
+  api POST "/${REALM}/roles" \
+    -d "$(jq -n --arg n "$ADMIN_ROLE" '{name:$n, description:"Atryum admin (adds the atryum_admin claim)"}')" >/dev/null
+fi
+ADMIN_ROLE_JSON=$(api GET "/${REALM}/roles/${ADMIN_ROLE}" | jq -c '{id, name}')
+
+# Step 4d — UI: Clients → atryum-admin → Client scopes → Dedicated scope
+#   → Scope tab: "Full scope allowed": OFF, then "Assign role" → atryum-admin
+#   (tokens for this client then carry only the atryum-admin realm role, so
+#    the mapper below emits nothing else)
+log "Limiting '${ADMIN_CLIENT_ID}' role scope to '${ADMIN_ROLE}'..."
+api POST "/${REALM}/clients/${ADMIN_UUID}/scope-mappings/realm" \
+  -d "[${ADMIN_ROLE_JSON}]" >/dev/null
+
+# Step 4e — UI: Clients → atryum-admin → Client scopes → Dedicated scope
+#              → Mappers → Add mapper → By configuration → User Realm Role
+#   Name: atryum-admin-claim
 #   Token claim name: atryum_admin
-#   Claim value: true
-#   Claim JSON type: boolean
+#   Multivalued: ON, Claim JSON type: String
 #   Add to access token: ON
-log "Ensuring admin claim mapper on '${ADMIN_CLIENT_ID}'..."
+#   Only users with the atryum-admin role get the claim, as
+#   "atryum_admin": ["atryum-admin"]. Atryum matches it with
+#   admin_claim_value = "atryum-admin". (Earlier versions of this script
+#   added a hardcoded atryum_admin=true claim, which made every user who
+#   signed in an admin; it is replaced here.)
+log "Ensuring role-based admin claim mapper on '${ADMIN_CLIENT_ID}'..."
 ADMIN_MAPPER_ID=$(api GET "/${REALM}/clients/${ADMIN_UUID}/protocol-mappers/models" \
   | jq -r '.[] | select(.name=="atryum-admin-claim") | .id' | head -1)
+if [ -n "$ADMIN_MAPPER_ID" ]; then
+  api DELETE "/${REALM}/clients/${ADMIN_UUID}/protocol-mappers/models/${ADMIN_MAPPER_ID}" >/dev/null
+fi
 
 ADMIN_MAPPER_BODY='{
   "name": "atryum-admin-claim",
   "protocol": "openid-connect",
-  "protocolMapper": "oidc-hardcoded-claim-mapper",
+  "protocolMapper": "oidc-usermodel-realm-role-mapper",
   "consentRequired": false,
   "config": {
     "claim.name": "atryum_admin",
-    "claim.value": "true",
-    "jsonType.label": "boolean",
+    "multivalued": "true",
+    "jsonType.label": "String",
     "access.token.claim": "true",
     "id.token.claim": "false",
     "userinfo.token.claim": "false",
     "introspection.token.claim": "true"
   }
 }'
-
-if [ -z "$ADMIN_MAPPER_ID" ]; then
-  api POST "/${REALM}/clients/${ADMIN_UUID}/protocol-mappers/models" \
-    -d "$ADMIN_MAPPER_BODY" >/dev/null
-else
-  api PUT "/${REALM}/clients/${ADMIN_UUID}/protocol-mappers/models/${ADMIN_MAPPER_ID}" \
-    -d "$(echo "$ADMIN_MAPPER_BODY" | jq --arg id "$ADMIN_MAPPER_ID" '. + {id:$id}')" >/dev/null
-fi
+api POST "/${REALM}/clients/${ADMIN_UUID}/protocol-mappers/models" \
+  -d "$ADMIN_MAPPER_BODY" >/dev/null
 
 # Step 5 — UI: Clients → Client Registration → Client Registration Policies
-#   Under "Anonymous" policies:
-#     - DELETE "Trusted Hosts"  (blocks DCR from non-listed hosts; too
-#       restrictive for agents that can come from any IP — safe to remove
-#       in dev, but in production prefer to whitelist agent IP ranges)
-log "Removing 'Trusted Hosts' anonymous DCR policy..."
-TRUSTED_ID=$(api GET "/${REALM}/components?type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy" \
+#   Anonymous Dynamic Client Registration (DCR) lets anyone who can reach
+#   Keycloak create a client in this realm without credentials. It is closed
+#   by default: the anonymous "Trusted Hosts" policy is kept with an empty
+#   host list, so every anonymous registration is refused.
+#
+#   ALLOW_ANONYMOUS_DCR=true deletes that policy, which is what OAuth MCP
+#   clients (Claude Code, Codex) need to self-register. Only do this on a
+#   Keycloak that nobody else can reach.
+CRP_TYPE="org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy"
+TRUSTED_ID=$(api GET "/${REALM}/components?type=${CRP_TYPE}" \
   | jq -r '.[] | select(.name=="Trusted Hosts" and .subType=="anonymous") | .id')
-if [ -n "$TRUSTED_ID" ]; then
-  api DELETE "/${REALM}/components/${TRUSTED_ID}" >/dev/null
+if [ "$ALLOW_ANONYMOUS_DCR" = "true" ]; then
+  warn "ALLOW_ANONYMOUS_DCR=true: anyone who can reach ${KC_URL} can register clients in '${REALM}'."
+  if [ -n "$TRUSTED_ID" ]; then
+    api DELETE "/${REALM}/components/${TRUSTED_ID}" >/dev/null
+  fi
 else
-  log "  (already removed)"
+  log "Closing anonymous DCR ('Trusted Hosts' policy with no trusted hosts)..."
+  TRUSTED_BODY=$(jq -n --arg parent "$REALM_ID" --arg type "$CRP_TYPE" '{
+    name: "Trusted Hosts",
+    providerId: "trusted-hosts",
+    providerType: $type,
+    parentId: $parent,
+    subType: "anonymous",
+    config: {
+      "trusted-hosts": [],
+      "host-sending-registration-request-must-match": ["true"],
+      "client-uris-must-match": ["true"]
+    }
+  }')
+  if [ -n "$TRUSTED_ID" ]; then
+    api PUT "/${REALM}/components/${TRUSTED_ID}" \
+      -d "$(echo "$TRUSTED_BODY" | jq --arg id "$TRUSTED_ID" '. + {id:$id}')" >/dev/null
+  else
+    api POST "/${REALM}/components" -d "$TRUSTED_BODY" >/dev/null
+  fi
 fi
 
 # Step 5b — UI: same screen → click "Allowed Client Scopes" (anonymous)
+#   (only matters when ALLOW_ANONYMOUS_DCR=true)
 #   Enable "Allow Default Scopes": ON
 #   Allowed Client Scopes: openid, atryum:mcp, offline_access, profile, email
 #     (openid and offline_access aren't realm-default scopes, so they're
@@ -374,6 +462,7 @@ else
 fi
 
 # Step 6 — UI: Users → Add user
+#   A member: signs in to Atryum without admin rights (no atryum-admin role).
 #   Username: user
 #   Email: user@example.com (Email verified: ON to skip verify-email flow)
 #   First name: Test, Last name: User
@@ -400,8 +489,40 @@ else
     -d '{"type":"password","value":"password","temporary":false}' >/dev/null
 fi
 
+# Step 6a — keep the member user out of the admin role (idempotent)
+api DELETE "/${REALM}/users/${USER_ID}/role-mappings/realm" -d "[${ADMIN_ROLE_JSON}]" >/dev/null
+
+# Step 6b — UI: Users → Add user "admin" → Credentials → Set password
+#   (Temporary: OFF) → Role mapping → Assign role → atryum-admin
+log "Ensuring demo admin user '${DEMO_ADMIN_USER}' with role '${ADMIN_ROLE}'..."
+DEMO_ADMIN_BODY=$(jq -n --arg u "$DEMO_ADMIN_USER" '{
+  username: $u, enabled: true, emailVerified: true,
+  email: ($u + "@example.com"), firstName: "Demo", lastName: "Admin"
+}')
+DEMO_ADMIN_ID=$(api GET "/${REALM}/users?username=${DEMO_ADMIN_USER}&exact=true" | jq -r '.[0].id // empty')
+if [ -z "$DEMO_ADMIN_ID" ]; then
+  api POST "/${REALM}/users" -d "$DEMO_ADMIN_BODY" >/dev/null
+  DEMO_ADMIN_ID=$(api GET "/${REALM}/users?username=${DEMO_ADMIN_USER}&exact=true" | jq -r '.[0].id')
+else
+  api PUT "/${REALM}/users/${DEMO_ADMIN_ID}" \
+    -d "$(echo "$DEMO_ADMIN_BODY" | jq --arg id "$DEMO_ADMIN_ID" '. + {id:$id}')" >/dev/null
+fi
+api PUT "/${REALM}/users/${DEMO_ADMIN_ID}/reset-password" \
+  -d "$(jq -n --arg p "$DEMO_ADMIN_PASSWORD" '{type:"password", value:$p, temporary:false}')" >/dev/null
+api POST "/${REALM}/users/${DEMO_ADMIN_ID}/role-mappings/realm" -d "[${ADMIN_ROLE_JSON}]" >/dev/null
+
+if [ "$ALLOW_ANONYMOUS_DCR" = "true" ]; then
+  DCR_LINE="MCP clients can self-register (anonymous DCR is ON) at:
+    ${KC_URL}/realms/${REALM}/clients-registrations/openid-connect"
+else
+  DCR_LINE="Anonymous Dynamic Client Registration is OFF. Set ALLOW_ANONYMOUS_DCR=true
+  (KEYCLOAK_ALLOW_ANONYMOUS_DCR=true in compose) to let MCP clients self-register."
+fi
+
 printf "\n\033[1;32m✔ Realm '%s' is set up.\033[0m\n" "${REALM}"
 cat <<EOF
+
+  Demo identity provider only: not safe for production use.
 
   Issuer:        ${KC_URL}/realms/${REALM}
   Confidential client:
@@ -412,14 +533,14 @@ cat <<EOF
   Admin UI public client:
     client_id:     ${ADMIN_CLIENT_ID}
     grant:         authorization_code + PKCE
-    claim:         atryum_admin=true
+    claim:         atryum_admin=["${ADMIN_ROLE}"] for users with realm role '${ADMIN_ROLE}'
 
-  MCP clients can also self-register via Dynamic Client Registration at:
-    ${KC_URL}/realms/${REALM}/clients-registrations/openid-connect
+  ${DCR_LINE}
 
-  Default user (for browser-based authorization-code flows):
-    username: user
-    password: password
+  Demo users (for browser-based authorization-code flows):
+    admin:  username ${DEMO_ADMIN_USER}, password from DEMO_ADMIN_PASSWORD
+            (defaults to the Keycloak admin password); has '${ADMIN_ROLE}'
+    member: username user, password password
 
   Atryum config (atryum.toml):
     [[auth]]
@@ -432,6 +553,6 @@ cat <<EOF
     admin_client_id = "${ADMIN_CLIENT_ID}"
     admin_scopes = "openid profile email ${SCOPE_NAME}"
     admin_claim = "atryum_admin"
-    admin_claim_value = true
+    admin_claim_value = "${ADMIN_ROLE}"
 
 EOF
