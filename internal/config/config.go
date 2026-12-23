@@ -11,6 +11,7 @@ import (
 
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/netguard"
+	"github.com/validmind/atryum/internal/publicurl"
 )
 
 type Config struct {
@@ -220,6 +221,13 @@ type ServerConfig struct {
 	// that MCP server, by name on any port, never on the cloud metadata
 	// address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated) overrides it.
 	TrustedLoginHosts []string `toml:"trusted_login_hosts"`
+	// TrustedProxies are the reverse proxies and load balancers in front of
+	// Atryum, as CIDRs or addresses. A request whose peer address is in the
+	// list has its X-Forwarded-Proto and X-Forwarded-Host believed when
+	// Atryum builds an absolute URL and public_base_url is unset; from any
+	// other address they are ignored. Empty (the default) trusts none.
+	// ATRYUM_TRUSTED_PROXIES (comma-separated) overrides it.
+	TrustedProxies []string `toml:"trusted_proxies"`
 	// MaxRequestBodyBytes is the largest request body Atryum reads, on any
 	// route; a larger one is refused with 413. It is also the limit of the
 	// agent routes (/mcp/, /api/v1/invocations, /api/v1/external/invocations),
@@ -289,6 +297,9 @@ func Load(path string) (Config, error) {
 	if err := cfg.Server.applyTrustedLoginHosts(); err != nil {
 		return cfg, err
 	}
+	if err := cfg.Server.applyTrustedProxies(); err != nil {
+		return cfg, err
+	}
 	cfg.applyManagedAgentsEnv()
 	if err := cfg.Plans.normalize(); err != nil {
 		return cfg, err
@@ -308,6 +319,24 @@ func (c *ServerConfig) applyTrustedLoginHosts() error {
 		return fmt.Errorf("%s: %w", source, err)
 	}
 	c.TrustedLoginHosts = hosts
+	return nil
+}
+
+// applyTrustedProxies lets ATRYUM_TRUSTED_PROXIES override trusted_proxies,
+// and checks every entry is a CIDR or an IP address.
+func (c *ServerConfig) applyTrustedProxies() error {
+	entries, source := c.TrustedProxies, "[server] trusted_proxies"
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_TRUSTED_PROXIES")); value != "" {
+		entries, source = []string{value}, "ATRYUM_TRUSTED_PROXIES"
+	}
+	prefixes, err := publicurl.ParseTrustedProxies(entries)
+	if err != nil {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	c.TrustedProxies = make([]string, len(prefixes))
+	for i, p := range prefixes {
+		c.TrustedProxies[i] = p.String()
+	}
 	return nil
 }
 

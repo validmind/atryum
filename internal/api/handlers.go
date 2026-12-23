@@ -15,6 +15,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"runtime/debug"
@@ -34,6 +35,7 @@ import (
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
 	authprovider "github.com/validmind/atryum/internal/mcp/auth_provider"
+	"github.com/validmind/atryum/internal/publicurl"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/version"
 	"github.com/validmind/atryum/pkg/authz"
@@ -203,9 +205,12 @@ type Handler struct {
 	operatorToken         string
 	authValidator         *auth.Validator
 	apiKeyAuth            auth.APIKeyConfig
-	// publicHTTPS: public_base_url is https, so browsers reach Atryum over
-	// HTTPS even when a proxy forwards plain HTTP without X-Forwarded-Proto.
-	publicHTTPS bool
+	// public_base_url and the trusted proxies (SetPublicBaseURL,
+	// SetTrustedProxies); urls builds every absolute URL Atryum hands out
+	// from them. A nil urls uses the request and ignores X-Forwarded-*.
+	publicBaseURL  string
+	trustedProxies []netip.Prefix
+	urls           *publicurl.Resolver
 	// Request body limits (see SetRequestBodyLimits); zero is the default.
 	maxRequestBody    int64
 	maxAPIRequestBody int64
@@ -1103,12 +1108,22 @@ func (h *Handler) RequireOperatorToken(token string) {
 	h.operatorToken = token
 }
 
-// SetPublicBaseURL records the browser-facing URL (public_base_url). When it
-// is https, the operator cookie is always Secure, whatever scheme the request
-// reached Atryum with.
+// SetPublicBaseURL records the address clients reach Atryum on
+// (public_base_url). The absolute URLs Atryum hands out (protected-resource
+// metadata, the WWW-Authenticate challenge, OAuth redirect_uri) are built on
+// it rather than on the request, and when it is https the operator cookie is
+// always Secure, whatever scheme the request reached Atryum with.
 func (h *Handler) SetPublicBaseURL(publicBaseURL string) {
-	u, err := url.Parse(strings.TrimSpace(publicBaseURL))
-	h.publicHTTPS = err == nil && strings.EqualFold(u.Scheme, "https")
+	h.publicBaseURL = publicBaseURL
+	h.urls = publicurl.New(h.publicBaseURL, h.trustedProxies)
+}
+
+// SetTrustedProxies lists the proxies ([server] trusted_proxies) whose
+// X-Forwarded-Proto and X-Forwarded-Host are believed when public_base_url
+// is unset. A request from any other address has them ignored.
+func (h *Handler) SetTrustedProxies(trusted []netip.Prefix) {
+	h.trustedProxies = trusted
+	h.urls = publicurl.New(h.publicBaseURL, h.trustedProxies)
 }
 
 // operatorCookieSecure reports whether the operator cookie set in answer to r
@@ -1117,7 +1132,7 @@ func (h *Handler) SetPublicBaseURL(publicBaseURL string) {
 // http://localhost) leaves it off, since a browser drops a Secure cookie set
 // over plain HTTP on any host but localhost.
 func (h *Handler) operatorCookieSecure(r *http.Request) bool {
-	return h.publicHTTPS || auth.RequestIsHTTPS(r)
+	return h.urls.CookieSecure(r)
 }
 
 // operatorTokenActive reports whether the operator token is what guards the
@@ -1235,11 +1250,11 @@ func (h *Handler) SetAPIKeyAuth(cfg auth.APIKeyConfig) {
 
 // protectedResourceMetadata serves the OAuth 2.0 protected-resource metadata
 // (RFC 9728) document so MCP clients can discover the authorization server.
-// The resource URL is computed from the incoming request so deployments
-// behind reverse proxies pick up X-Forwarded-* automatically.
+// The resource URL is public_base_url's, or else the request's address
+// (X-Forwarded-* believed only from a trusted proxy).
 func (h *Handler) protectedResourceMetadata() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resource := strings.TrimRight(baseURL(r), "/") + "/mcp"
+		resource := h.urls.BaseURL(r) + "/mcp"
 		auth.ProtectedResourceHandler(h.authValidator, resource).ServeHTTP(w, r)
 	})
 }
@@ -1254,7 +1269,7 @@ func (h *Handler) authConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	redirectURI := strings.TrimRight(baseURL(r), "/") + "/ui/auth/callback"
+	redirectURI := h.urls.BaseURL(r) + "/ui/auth/callback"
 	for _, cfg := range h.authValidator.Configs() {
 		if !cfg.AdminEnabled {
 			continue
@@ -1405,7 +1420,7 @@ func (h *Handler) agentRuntimeHandler(next http.Handler) http.Handler {
 	handler := auth.MiddlewareWithOptions(
 		h.authValidator,
 		"/.well-known/oauth-protected-resource",
-		auth.MiddlewareOptions{SkipVerify: h.authDebugSkip, DebugLogIdentity: h.debug, KeyResolver: h.keyResolver},
+		auth.MiddlewareOptions{SkipVerify: h.authDebugSkip, DebugLogIdentity: h.debug, KeyResolver: h.keyResolver, URLs: h.urls},
 	)(next)
 	handler = h.noAuthAgentIDHint(handler)
 	handler = h.withRequestTenant(handler)
@@ -1442,7 +1457,7 @@ func (h *Handler) withRequestTenant(next http.Handler) http.Handler {
 			if h.authValidator != nil {
 				// The challenge an MCP client follows to find where to sign
 				// in, as the auth middleware writes it.
-				auth.Challenge(w, r, h.authValidator, "/.well-known/oauth-protected-resource", "unknown credential")
+				auth.Challenge(w, r, h.authValidator, h.urls, "/.well-known/oauth-protected-resource", "unknown credential")
 				return
 			}
 			writeError(w, http.StatusUnauthorized, "unknown credential")
@@ -3082,7 +3097,7 @@ func (h *Handler) operatorServerDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		name := strings.TrimSuffix(trimmed, "/connect")
 		name = strings.TrimSuffix(name, "/")
-		resp, err := h.serverSvc.StartConnect(r.Context(), name, baseURL(r))
+		resp, err := h.serverSvc.StartConnect(r.Context(), name, h.urls.BaseURL(r))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -5923,21 +5938,6 @@ func invocationSignature(items []invocation.InvocationResponse) string {
 func mustJSONString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-func baseURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-		scheme = proto
-	}
-	host := r.Host
-	if forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwardedHost != "" {
-		host = forwardedHost
-	}
-	return scheme + "://" + host
 }
 
 func randomToken(size int) (string, error) {
