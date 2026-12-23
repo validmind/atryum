@@ -144,7 +144,7 @@ func checkUnauthenticatedAgents(cfg config.Config, o options) error {
 		log.Printf("WARNING: allow_unauthenticated_agents is set and %s: anyone who can reach %s can call the agent routes as any agent", why, addr)
 		return nil
 	}
-	return fmt.Errorf("refusing to start: %s, so anyone who can reach listen_addr %q could call the agent routes (/mcp/, /api/v1/invocations, /api/v1/external/*) as any agent. "+
+	return fmt.Errorf("refusing to start: %s, so anyone who can reach listen_addr %q could call the agent routes (/mcp/, /api/v1/invocations, /api/v1/agent/rules, /api/v1/external/*) as any agent. "+
 		"Configure an [[auth]] issuer, listen on loopback only (listen_addr = \"127.0.0.1:8080\"), "+
 		"or accept this by setting [server] allow_unauthenticated_agents = true (or ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true)", why, addr)
 }
