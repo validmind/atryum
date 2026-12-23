@@ -1,5 +1,8 @@
 name: UI dependency audit
 
+# Fails on a high or critical advisory in the UI's runtime dependencies. Runs
+# on changes and weekly, because new advisories land without any change here.
+
 on:
   push:
     branches: [main]
@@ -12,6 +15,8 @@ on:
       - "ui/package.json"
       - "ui/package-lock.json"
       - ".github/workflows/ui-audit.yml"
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
