@@ -28,10 +28,10 @@ ships a companion command file you can install as `/atryum`.
 
 ## Try it locally
 
-Make sure Atryum is running:
+Make sure Atryum is running. The example config listens on every interface with no agent auth, so it has to opt in; do this only for local trials:
 
 ```sh
-go run ./cmd/atryum run -config atryum.example.toml
+ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true go run ./cmd/atryum run -config atryum.example.toml
 ```
 
 Then install the companion `/atryum` command for one project:
