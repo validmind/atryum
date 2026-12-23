@@ -1,0 +1,47 @@
+name: UI dependency audit
+
+# Fails on a high or critical advisory in the UI's runtime dependencies. Runs
+# on changes and weekly, because new advisories land without any change here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ui/package.json"
+      - "ui/package-lock.json"
+      - ".github/workflows/ui-audit.yml"
+  pull_request:
+    paths:
+      - "ui/package.json"
+      - "ui/package-lock.json"
+      - ".github/workflows/ui-audit.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-audit:
+    name: npm audit (runtime, high+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Runtime dependencies only: they ship in the embedded UI. Dev tooling
+      # (vite, vitest) is not in the release build. Fails on high or critical.
+      - name: npm audit
+        run: npm audit --omit=dev --audit-level=high
