@@ -112,6 +112,58 @@ func checkAgentAuth(cfg config.Config, issuerResolver bool) error {
 	return nil
 }
 
+// checkUnauthenticatedAgents refuses to start when the agent routes would
+// take any caller's word for which agent it is (no agent authentication) and
+// listen_addr is reachable beyond loopback, unless the operator opted in. It
+// runs at startup because everything it needs is known then: agent API keys
+// don't change the answer, since without an issuer a request that carries no
+// key is still served anonymously.
+func checkUnauthenticatedAgents(cfg config.Config, o options) error {
+	if o.requireAgentAuth {
+		// Every agent request then needs a verified identity (checkAgentAuth).
+		return nil
+	}
+	skipVerify := cfg.AuthDebug.SkipVerify || truthyEnv("ATRYUM_AUTH_DEBUG_SKIP_VERIFY")
+	issuer := o.issuerResolver != nil
+	for _, a := range cfg.Auth {
+		issuer = issuer || a.Enabled
+	}
+	if issuer && !skipVerify {
+		return nil
+	}
+	why := "no [[auth]] issuer is enabled"
+	if skipVerify {
+		why = "auth_debug.skip_verify (or ATRYUM_AUTH_DEBUG_SKIP_VERIFY) turns agent authentication off"
+	}
+	addr := cfg.Server.ListenAddr
+	switch {
+	case loopbackOnly(addr):
+		log.Printf("agent routes are unauthenticated (%s); listening on loopback only (%s)", why, addr)
+		return nil
+	case cfg.Server.AllowUnauthenticatedAgents || o.allowUnauthAgents:
+		log.Printf("WARNING: allow_unauthenticated_agents is set and %s: anyone who can reach %s can call the agent routes as any agent", why, addr)
+		return nil
+	}
+	return fmt.Errorf("refusing to start: %s, so anyone who can reach listen_addr %q could call the agent routes (/mcp/, /api/v1/invocations, /api/v1/external/*) as any agent. "+
+		"Configure an [[auth]] issuer, listen on loopback only (listen_addr = \"127.0.0.1:8080\"), "+
+		"or accept this by setting [server] allow_unauthenticated_agents = true (or ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true)", why, addr)
+}
+
+// loopbackOnly reports whether a listen address accepts connections from
+// this host only: a loopback IP (127.0.0.0/8, ::1) or the name localhost.
+// An empty host listens on every interface.
+func loopbackOnly(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // agentValidator builds the token validator from [[auth]] and, when set, the
 // issuer resolver, whose issuers must be https (secureIssuers).
 func agentValidator(cfg config.Config, o options) (*auth.Validator, error) {
@@ -228,6 +280,9 @@ func runServer(args []string, o options) error {
 		if err := checkAgentAuth(cfg, o.issuerResolver != nil); err != nil {
 			return err
 		}
+	}
+	if err := checkUnauthenticatedAgents(cfg, o); err != nil {
+		return err
 	}
 	if err := configureLogging(cfg.Server.LogLevel); err != nil {
 		return err

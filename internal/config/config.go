@@ -198,6 +198,12 @@ type ServerConfig struct {
 	// anyone who can reach the port when no [[auth]] block is admin-enabled.
 	// Off by default: those surfaces then require the operator token.
 	OperatorAPIOpen bool `toml:"operator_api_open"`
+	// AllowUnauthenticatedAgents lets the agent routes run with no agent
+	// authentication (no enabled [[auth]] issuer, or auth_debug.skip_verify)
+	// while listen_addr is reachable beyond loopback. Without it Atryum
+	// refuses to start that way, since every caller could then act as any
+	// agent. ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS overrides it.
+	AllowUnauthenticatedAgents bool `toml:"allow_unauthenticated_agents"`
 	// OperatorToken is the operator token used when no [[auth]] block is
 	// admin-enabled. When empty, Atryum generates one on first start and
 	// keeps it in OperatorTokenFile.
@@ -312,8 +318,8 @@ func (c *ServerConfig) applyTrustedLoginHosts() error {
 }
 
 // applyOperatorEnv lets ATRYUM_ENCRYPTION_KEY, ATRYUM_OPERATOR_TOKEN,
-// ATRYUM_OPERATOR_API_OPEN and the ATRYUM_MAX_*_BODY_BYTES limits override the
-// TOML values.
+// ATRYUM_OPERATOR_API_OPEN, ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS and the
+// ATRYUM_MAX_*_BODY_BYTES limits override the TOML values.
 func (c *ServerConfig) applyOperatorEnv() {
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_ENCRYPTION_KEY")); value != "" {
 		c.EncryptionKey = value
@@ -324,6 +330,13 @@ func (c *ServerConfig) applyOperatorEnv() {
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_OPERATOR_API_OPEN")); value != "" {
 		if parsed, err := strconv.ParseBool(value); err == nil {
 			c.OperatorAPIOpen = parsed
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS")); value != "" {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			c.AllowUnauthenticatedAgents = parsed
+		} else {
+			log.Printf("WARNING: ignoring ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=%q: not true or false", value)
 		}
 	}
 	if value := strings.TrimSpace(os.Getenv("ATRYUM_MAX_REQUEST_BODY_BYTES")); value != "" {

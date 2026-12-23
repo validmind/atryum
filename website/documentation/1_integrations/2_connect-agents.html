@@ -284,6 +284,14 @@ export ATRYUM_AGENT_ID=amp-local</code></pre><button class="copy-btn code-block-
 
         <p>Refer to the setup examples in the <a href="https://github.com/validmind/atryum/tree/main/examples">GitHub <code>examples</code> directory</a> for agent-specific configuration.</p>
 
+        <p>Because anyone who can reach Atryum in no-auth mode can act as any agent, Atryum runs in no-auth mode only when it listens on this machine alone: <code>listen_addr</code> in <code>atryum.toml</code> must be a loopback address such as <code>127.0.0.1:8080</code>, <code>[::1]:8080</code> or <code>localhost:8080</code>. On any other address, including <code>:8080</code> (every interface), Atryum refuses to start and says which setting to change. The same applies when <code>[auth_debug] skip_verify</code> is on. To run without agent authentication on another address anyway, for example a shared demo, opt in explicitly:</p>
+
+        <div class="code-block"><pre><code class="language-toml">[server]
+listen_addr = &quot;:8080&quot;
+allow_unauthenticated_agents = true</code></pre><button class="copy-btn code-block-copy-btn" type="button" data-command="[server]&#10;listen_addr = &quot;:8080&quot;&#10;allow_unauthenticated_agents = true" aria-label="Copy code block"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span></button></div>
+
+        <p>Or set <code>ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true</code>. Atryum logs a warning at startup while this is on. For anything beyond a demo, configure <a href="#auth-mode">auth mode</a> instead.</p>
+
         <aside class="docs-callout"><p>Self-declared agent IDs are ignored as soon as inbound auth is configured. Do not rely on <code>?agent_id=</code> or <code>ATRYUM_AGENT_ID</code> when auth mode is enabled; use an <a href="#api-keys">API key</a> instead.</p></aside>
 
         <h3 id="auth-mode">Auth mode</h3>

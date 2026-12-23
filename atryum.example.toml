@@ -27,6 +27,13 @@ log_level = "info"
 # Set true (or ATRYUM_OPERATOR_API_OPEN=true) to leave the UI and operator API
 # open to anyone who can reach listen_addr, as before.
 # operator_api_open = false
+# With no enabled [[auth]] issuer (or with auth_debug.skip_verify), the agent
+# routes (/mcp/, /api/v1/invocations, /api/v1/external/*) take any caller's
+# word for which agent it is. Atryum then starts only if listen_addr is
+# loopback only (127.0.0.1, ::1 or localhost). Set true (or
+# ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true) to serve them unauthenticated on
+# other addresses too, for example a local Docker demo.
+# allow_unauthenticated_agents = false
 # PostgreSQL only: held calls wake through LISTEN/NOTIFY. Set false behind
 # PgBouncer in transaction mode (it never delivers notifications); held calls
 # then re-read their row every 250 ms.

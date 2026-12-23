@@ -82,6 +82,8 @@ Auth is OIDC-based and supports multiple authorization servers concurrently (Key
 
 For local no-auth runtime calls, when no `[[auth]]` blocks are configured, callers may provide a best-effort agent identity with `?agent_id=` on `/mcp/{server}`, `/api/v1/invocations`, and `/api/v1/agent/rules`, or with `agent_id` in external invocation API payloads. For example: `http://localhost:8080/mcp/shortcut?agent_id=hunners-codex`. This ID is ignored as soon as inbound auth is configured.
 
+**Unauthenticated agents are local-only by default.** Without agent authentication (no enabled `[[auth]]` issuer, or `[auth_debug] skip_verify` on), any caller that can reach the agent runtime surfaces can act as any agent, and an `atr_` key doesn't change that, because a request without one is still served. So Atryum starts that way only when `[server] listen_addr` is loopback only (`127.0.0.1`, any `127.x.x.x`, `[::1]` or `localhost`); on any other address, `:8080` included, it refuses to start with an error naming the setting. To serve unauthenticated agents beyond loopback anyway, for example a Docker demo, set `[server] allow_unauthenticated_agents = true` or `ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true`; Atryum then logs a warning at startup. `atryum setup demo` writes a config that listens on `127.0.0.1:8080`, and the Docker Compose `dev` profile sets the variable. Embedding programs opt in with `atryum.WithAllowUnauthenticatedAgents()`; one that passes `WithRequireAgentAuth()` is unaffected.
+
 When inbound auth is configured, all agent runtime surfaces require OAuth bearer tokens: `/mcp/{server}`, `/api/v1/invocations`, `/api/v1/external/invocations`, `/api/v1/external/invocations/{id}`, and `/api/v1/agent/rules`. The Amp and Pi examples, plus the shared hook script installed for agent hooks, read `ATRYUM_ACCESS_TOKEN` and send it as `Authorization: Bearer ...` — the token is used as-is and never refreshed. For short-lived tokens, set `ATRYUM_TOKEN_COMMAND` instead: a shell command that mints a fresh token (raw, or OAuth token JSON with `access_token` plus optional `expires_in`) — typically a client credentials request against your identity provider's token endpoint. The integrations run it on the first request, cache the token, run it again shortly before expiry, and retry once with a freshly minted token after a `401`. If both are set, `ATRYUM_TOKEN_COMMAND` wins and `ATRYUM_ACCESS_TOKEN` is ignored.
 
 The Settings UI can also select a default ValidMind agent record. AI Evaluation uses that record when an incoming runtime agent ID is missing or does not map to a synced agent, allowing local no-auth runs to evaluate against a known charter without adding TOML.
@@ -203,6 +205,7 @@ atryum_instance = ""                      # stable metadata identity; defaults t
 database_path   = "./atryum.db"   # or set database_url for Postgres
 database_url    = ""              # postgres://, postgresql://, sqlite://, file:, or a SQLite path
 log_level       = "info"
+allow_unauthenticated_agents = false # true: serve agent routes without [[auth]] beyond loopback
 max_request_body_bytes     = 10485760 # 10 MiB: every route; the agent routes' limit
 max_api_request_body_bytes = 1048576  # 1 MiB: operator, review and agent-management API
 
@@ -269,7 +272,7 @@ docker compose --profile dev  up    # backend :8080 + Vite dev UI :5174/ui/
 docker compose --profile prod up    # one binary, embedded UI :8080
 ```
 
-`docker compose up` alone starts only Postgres. Use `docker compose down -v` between profile switches if you hit port or network state weirdness.
+The `dev` profile sets `ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true`, since its container listens beyond loopback; the `prod` profile starts only with an `[[auth]]` issuer in `atryum.toml` or that variable set (see [Agent identity](#agent-identity)). `docker compose up` alone starts only Postgres. Use `docker compose down -v` between profile switches if you hit port or network state weirdness.
 
 The images run as a non-root user (UID 65532 for `Dockerfile.prod`, 1000 for `Dockerfile`) that owns `/app`, where the default SQLite database lives. A mounted `atryum.toml` must be readable by that user (mode 0644, or owned by it); a volume at `/app` written by an earlier, root-run image needs `chown -R 65532:65532` once, or Atryum fails to start (permission denied on its database or operator token file).
 
@@ -289,7 +292,7 @@ skip_verify = true
 
 OAuth token replies are never logged: the debug line shows only metadata (status, size, token type, expiry, scope). Other debug lines are masked on a best-effort basis: common token, secret, API key and `Authorization` shapes in upstream replies, URLs, stdio arguments and logged session history are shown as `[redacted]`. Debug output can still contain tool inputs and outputs, so turn `ATRYUM_MCP_DEBUG` on only while troubleshooting and treat its logs as sensitive.
 
-When `skip_verify` is on, no bearer is required, no claims are parsed, and no agent identity is set on the request. Local debugging only — do not enable in shared environments.
+When `skip_verify` is on, no bearer is required, no claims are parsed, and no agent identity is set on the request. Local debugging only — do not enable in shared environments. Like running without `[[auth]]`, it needs a loopback `listen_addr` or `allow_unauthenticated_agents = true` to start.
 
 ## Server connection management
 

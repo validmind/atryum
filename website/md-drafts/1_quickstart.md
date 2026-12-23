@@ -38,6 +38,8 @@ This quickstart will run atryum with a local sqlite. This is great for first use
     ./atryum run --init-servers
     ```
 
+    The demo configuration listens on `127.0.0.1:8080`, so only your own machine can reach Atryum. It has no agent authentication, and Atryum refuses to start without it on any other address unless you opt in; see [No-auth mode](1_integrations/2_connect-agents.md#no-auth-mode).
+
 3. In your browser, navigate to [`localhost:8080`](http://localhost:8080) to open the Atryum local web user interface.
 
     Here, you can view servers, manage tool invocation approvals, configure rules, and more.
