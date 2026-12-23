@@ -24,6 +24,7 @@
           <li><a href="#add-local-mcp-servers-stdio">Add local MCP servers (stdio)</a></li>
           <li class="docs-toc-h3"><a href="#what-a-stdio-servers-environment-holds">What a stdio server&#x27;s environment holds</a></li>
           <li><a href="#add-http-mcp-servers-with-bearer-tokens">Add HTTP MCP servers with bearer tokens</a></li>
+          <li><a href="#what-reaches-the-upstream-server">What reaches the upstream server</a></li>
           <li><a href="#add-oauth-protected-mcp-servers">Add OAuth-protected MCP servers</a></li>
           <li class="docs-toc-h3"><a href="#where-atryum-connects-during-oauth">Where Atryum connects during OAuth</a></li>
           <li class="docs-toc-h3"><a href="#use-manual-oauth-registration">Use manual OAuth registration</a></li>
@@ -91,6 +92,16 @@
         <ol><li>In Atryum, click <strong>Servers</strong> in the left sidebar.</li><li>Click <strong>New Server</strong> (or select an existing HTTP server).</li><li>Provide the server details:<ul><li><strong>Name</strong> — A short label for the server, used in MCP proxy URLs (<code>/mcp/&lt;name&gt;</code>) and rule scoping.</li><li><strong>Mode</strong> — Select <code>HTTP</code>.</li><li><strong>Base URL</strong> — The upstream MCP server URL.</li><li>(Optional) <strong>Timeout (seconds)</strong> — Maximum time Atryum waits for upstream responses. Defaults to <code>30</code>.</li><li><strong>Bearer Token</strong> — The upstream API token. Atryum stores this and sends it on your behalf.</li></ul></li><li>Make sure that <strong>Enabled</strong> is checked, then click <strong>Create Server</strong> (or <strong>Save</strong> when editing an existing server).</li><li>Click <strong>Test</strong> to confirm Atryum can reach the server with the token.</li><li>Point your coding agent at Atryum's MCP proxy for this server: <code>http://&lt;atryum-host-and-port&gt;/mcp/&lt;server_name&gt;</code>.</li></ol>
 
         <aside class="docs-callout"><p>For agent setup, refer to <a href="2_connect-agents.html#connect-other-coding-agents">Connect agents</a>.</p></aside>
+
+        <h2 id="what-reaches-the-upstream-server">What reaches the upstream server</h2>
+
+        <p>Only tool calls and a few housekeeping messages reach the upstream server. Atryum answers <code>initialize</code> and <code>tools/list</code> itself, and every <code>tools/call</code> goes through your rules before Atryum forwards it with the server's credentials.</p>
+
+        <table class="docs-table"><thead><tr><th>Message from the agent</th><th>What Atryum does</th></tr></thead><tbody><tr><td><code>tools/call</code></td><td>Evaluates it against your rules, then forwards it if allowed.</td></tr><tr><td><code>ping</code>, <code>notifications/cancelled</code>, <code>notifications/progress</code>, <code>notifications/roots/list_changed</code></td><td>Forwards it. These read no upstream data and run nothing.</td></tr><tr><td>Any <code>resources/</code> or <code>prompts/</code> method, <code>completion/complete</code>, <code>logging/setLevel</code>, any <code>tasks/</code> method, or any other request</td><td>Returns JSON-RPC error <code>-32601</code> (method not found) without contacting the upstream.</td></tr><tr><td>Any other notification, or a response to a server request</td><td>Accepts it (<code>202</code>) and drops it.</td></tr></tbody></table>
+
+        <p>Resources and prompts can return upstream content that no rule has reviewed, so Atryum doesn't proxy them. Atryum's <code>initialize</code> result offers only tools, so MCP clients don't request resources or prompts through it.</p>
+
+        <p>If the upstream can't take a <code>ping</code> (a stdio server, or one Atryum can't reach), Atryum answers it itself. A disabled agent gets <code>403</code> for all of these, as it does for its tool calls.</p>
 
         <h2 id="add-oauth-protected-mcp-servers">Add OAuth-protected MCP servers</h2>
 

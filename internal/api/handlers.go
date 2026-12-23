@@ -2118,14 +2118,25 @@ func (h *Handler) handleMCPProxy(w http.ResponseWriter, r *http.Request, server 
 		}
 		h.writeRPCResult(w, req.ID, normalizeToolCallResult(resp.Result, false))
 	default:
-		// Forwarded methods reach the upstream without Invoke, so they check
-		// the agent here: a disabled agent is refused as its tool calls are.
+		// Methods that don't go through Invoke check the agent here: a
+		// disabled agent is refused as its tool calls are, before the method
+		// gate below, so it gets the same 403 whatever it sends.
 		if err := h.refuseDisabledAgent(r.Context()); err != nil {
 			if req.IsNotification() {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			h.writeRPCErrorStatus(w, http.StatusForbidden, req.ID, -32000, err.Error())
+			return
+		}
+		switch classifyMCPMethod(req) {
+		case mcpMethodAccept:
+			h.debugf("server-side mcp not forwarded server=%s method=%q id=%s reason=not_allowlisted", server, req.Method, requestID)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case mcpMethodRefuse:
+			_ = h.emitTraceEvent(r.Context(), server, "mcp.method.refused", map[string]any{"method": req.Method, "request_id": requestID})
+			h.writeRPCError(w, req.ID, -32601, "method not found: atryum does not forward "+req.Method+" to upstream servers")
 			return
 		}
 		forwarded, forwardedOK := h.forwardProxyEnvelope(r.Context(), server, req, protocolVersion)

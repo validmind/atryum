@@ -43,10 +43,10 @@ func (s *disabledAgentService) ForwardEnvelope(ctx context.Context, u mcp.Upstre
 	return s.stubService.ForwardEnvelope(ctx, u, e, v)
 }
 
-// MCP methods Atryum forwards to the upstream as they are (anything but
-// initialize, tools/list and tools/call) are refused for a disabled agent
-// with a 403, like its tool calls, and never reach the upstream. An enabled
-// agent's are forwarded as before.
+// MCP methods other than initialize, tools/list and tools/call are refused
+// for a disabled agent with a 403, like its tool calls, and never reach the
+// upstream, whether or not the method gate would forward them. An enabled
+// agent's allowlisted methods (ping) are forwarded as before.
 func TestMCPForwardedMethodsRefusedForDisabledAgent(t *testing.T) {
 	svc := &disabledAgentService{stubService: &stubService{
 		upstream: mcp.Upstream{Name: "demo", Mode: mcp.UpstreamModeHTTP},
@@ -79,7 +79,7 @@ func TestMCPForwardedMethodsRefusedForDisabledAgent(t *testing.T) {
 		t.Fatalf("a disabled agent's methods reached the upstream %d times", svc.forwarded)
 	}
 
-	if w := call("on-cli", `{"jsonrpc":"2.0","id":1,"method":"resources/list","params":{}}`); w.Code != http.StatusOK || svc.forwarded != 1 {
+	if w := call("on-cli", `{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}`); w.Code != http.StatusOK || svc.forwarded != 1 {
 		t.Fatalf("enabled agent: status %d, forwarded %d; want 200 and forwarded once", w.Code, svc.forwarded)
 	}
 }
