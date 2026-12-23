@@ -356,6 +356,12 @@ the database handle, an embedding program can set:
 - `WithRequireAgentAuth`: refuse to start without an enabled `[[auth]]` issuer
   or with `skip_verify`, and reject agent requests without a verified identity.
   Agent API keys do not count as that issuer.
+- `WithAllowUnauthenticatedAgents`: serve the agent routes without agent
+  authentication on an address beyond loopback, as `[server]
+  allow_unauthenticated_agents` does. Without agent authentication (no enabled
+  `[[auth]]` issuer or issuer resolver, or `skip_verify`) Atryum otherwise
+  refuses to start unless `listen_addr` is loopback only. Not needed with
+  `WithRequireAgentAuth`.
 - `WithAgentAPIKeys`: accept `atr_` agent API keys on the agent routes. On by
   default, off by default under `WithDecider` (the program keeps its own agent
   registry); when off, an `atr_` bearer gets 401. The decider and event hook see

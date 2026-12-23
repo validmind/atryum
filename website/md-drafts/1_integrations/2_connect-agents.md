@@ -389,6 +389,16 @@ In no-auth mode, agents identify themselves with a self-declared agent ID. Atryu
 
 Refer to the setup examples in the [GitHub `examples` directory](https://github.com/validmind/atryum/tree/main/examples) for agent-specific configuration.
 
+Because anyone who can reach Atryum in no-auth mode can act as any agent, Atryum runs in no-auth mode only when it listens on this machine alone: `listen_addr` in `atryum.toml` must be a loopback address such as `127.0.0.1:8080`, `[::1]:8080` or `localhost:8080`. On any other address, including `:8080` (every interface), Atryum refuses to start and says which setting to change. The same applies when `[auth_debug] skip_verify` is on. To run without agent authentication on another address anyway, for example a shared demo, opt in explicitly:
+
+```toml
+[server]
+listen_addr = ":8080"
+allow_unauthenticated_agents = true
+```
+
+Or set `ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true`. Atryum logs a warning at startup while this is on. For anything beyond a demo, configure [auth mode](#auth-mode) instead.
+
 :::
 Self-declared agent IDs are ignored as soon as inbound auth is configured. Do not rely on `?agent_id=` or `ATRYUM_AGENT_ID` when auth mode is enabled; use an [API key](#api-keys) instead.
 :::

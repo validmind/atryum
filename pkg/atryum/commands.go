@@ -212,7 +212,10 @@ func buildDemoConfig(dbPath string) string {
 	quotedDBPath := strconv.Quote(dbPath)
 	return strings.TrimSpace(fmt.Sprintf(`
 [server]
-listen_addr = ":8080"
+# Loopback only: with no [[auth]] issuer, any caller that can reach Atryum can
+# act as any agent. To listen on other interfaces, add an [[auth]] issuer or
+# set allow_unauthenticated_agents = true.
+listen_addr = "127.0.0.1:8080"
 database_path = %s
 database_url = ""
 log_level = "info"

@@ -7,6 +7,10 @@ stringData:
   atryum.toml: |
     [server]
     listen_addr = ":8080"
+    # No [[auth]] issuer below yet, so agent routes accept any caller as any
+    # agent; Atryum refuses to start that way off loopback unless opted in.
+    # Remove this once you add an [[auth]] block.
+    allow_unauthenticated_agents = true
     public_base_url = "https://atryum.example.com"
     database_url = "postgresql://atryum:replace-me@atryum-postgres:5432/atryum?sslmode=disable"
     log_level = "info"
