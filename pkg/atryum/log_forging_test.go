@@ -3,6 +3,7 @@ package atryum
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/validmind/atryum/internal/mcp"
 )
 
 // forgedLogValue is what an agent or upstream could put in a tool name,
@@ -75,6 +78,40 @@ func TestConfiguredLoggingKeepsAgentValuesOnOneLine(t *testing.T) {
 	slog.Debug("hook", "args", []string{forgedLogValue})
 
 	assertOneLinePerRecord(t, buf.String(), 6)
+}
+
+// TestMaskedDebugLinesStayOnOneLine covers the debug lines that mask secrets
+// before logging (ATRYUM_MCP_DEBUG in the gateway, invocation service and
+// mcp-auth): they log mcp.RedactSecretsForLog's output with log.Print. The
+// masking stops at a line break, so the handler still has to keep what
+// follows on the same line, and quoting must not undo the mask.
+func TestMaskedDebugLinesStayOnOneLine(t *testing.T) {
+	prevSlog, prevOut, prevFlags, prevPrefix := slog.Default(), log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		slog.SetDefault(prevSlog)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+		log.SetPrefix(prevPrefix)
+	})
+
+	var buf bytes.Buffer
+	if err := configureLogging(&buf, "debug"); err != nil {
+		t.Fatal(err)
+	}
+
+	const secret = "s3cr3t-value"
+	debugLine := func(prefix, format string, args ...any) {
+		log.Print(prefix + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
+	}
+	debugLine("[mcp] ", "tools/call tool=%s args=%v", forgedLogValue, map[string]any{"api_key": secret + "\n" + forgedLogValue})
+	debugLine("[mcp] ", "upstream reply %s", `{"access_token":"`+secret+`","note":"`+forgedLogValue+`"}`)
+	debugLine("[mcp-auth] ", "token request client_secret=%s&scope=%s", secret, forgedLogValue)
+
+	out := buf.String()
+	if strings.Contains(out, secret) {
+		t.Fatalf("a masked debug line printed the secret: %q", out)
+	}
+	assertOneLinePerRecord(t, out, 3)
 }
 
 // assertOneLinePerRecord fails unless out holds exactly want lines and no
