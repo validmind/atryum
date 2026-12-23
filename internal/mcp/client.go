@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,7 +22,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/config"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/version"
 	"github.com/validmind/atryum/pkg/tenant"
 )
@@ -275,6 +278,7 @@ type CredentialProvider func(ctx context.Context, upstream Upstream) (Upstream, 
 
 type Client struct {
 	httpClient *http.Client
+	network    netguard.Rule
 	nextID     atomic.Int64
 	debug      bool
 
@@ -376,8 +380,26 @@ func (r *Resolver) credential(ctx context.Context, upstream Upstream) (Upstream,
 }
 
 func NewHTTPClient() *Client {
+	return NewGuardedHTTPClient(netguard.RegisteredHost)
+}
+
+// NewGuardedHTTPClient is NewHTTPClient whose connections follow rule:
+// under netguard.PublicOnly, every MCP request to an upstream (initialize,
+// tools/list, tools/call, forwarded methods, their redirects) and every
+// OAuth token exchange and refresh reaches only public addresses, checked
+// when each connection is dialed. Stdio upstreams make no connection and are
+// unaffected.
+func NewGuardedHTTPClient(rule netguard.Rule) *Client {
 	debug := strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "1") || strings.EqualFold(os.Getenv("ATRYUM_MCP_DEBUG"), "true")
-	return &Client{httpClient: &http.Client{}, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
+	return &Client{httpClient: &http.Client{Transport: rule.UpstreamTransport(), CheckRedirect: netguard.SameHostRedirects}, network: rule, debug: debug, sessionInitLocks: make(map[string]*sync.Mutex), sessions: make(map[string]string), sessionProtocols: make(map[string]string)}
+}
+
+// Network is the rule the client's connections follow.
+func (c *Client) Network() netguard.Rule {
+	if c == nil {
+		return netguard.RegisteredHost
+	}
+	return c.network
 }
 
 func (r *Resolver) Resolve(name string) (Upstream, error) {
@@ -579,15 +601,18 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, upstream Upstream, code 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
-	resp, err := c.oauthHTTPClient().Do(req)
+	c.debugf("oauth token exchange server=%s token_url=%s client_id=%s has_secret=%t has_verifier=%t redirect_uri=%s", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "", strings.TrimSpace(codeVerifier) != "", redirectURI)
+	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token exchange transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token exchange response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token exchange: the token endpoint's %w", err)
+	}
+	c.debugf("oauth token exchange response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token exchange")
 }
 
@@ -614,15 +639,18 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, upstream.OAuthTokenURL, upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
-	resp, err := c.oauthHTTPClient().Do(req)
+	c.debugf("oauth token refresh server=%s token_url=%s client_id=%s has_secret=%t", upstream.Name, redactURLForLog(upstream.OAuthTokenURL), upstream.OAuthClientID, strings.TrimSpace(upstream.OAuthClientSecret) != "")
+	resp, err := c.oauthHTTPClient(upstream).Do(req)
 	if err != nil {
 		c.debugf("oauth token refresh transport error server=%s err=%v", upstream.Name, err)
-		return OAuthToken{}, err
+		return OAuthToken{}, netguard.TransportError(err, "the token endpoint")
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	c.debugf("oauth token refresh response server=%s status=%d body=%s", upstream.Name, resp.StatusCode, truncateForLog(bodyBytes, 600))
+	bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
+	if err != nil {
+		return OAuthToken{}, fmt.Errorf("oauth token refresh: the token endpoint's %w", err)
+	}
+	c.debugf("oauth token refresh response server=%s status=%d %s", upstream.Name, resp.StatusCode, oauthTokenResponseSummary(bodyBytes))
 	return parseOAuthTokenResponse(resp.StatusCode, bodyBytes, "oauth token refresh")
 }
 
@@ -633,42 +661,54 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, upstream Upstream, refre
 // hang the OAuth callback and leave the connect session pending forever.
 const oauthTokenRequestTimeout = 30 * time.Second
 
-func (c *Client) oauthHTTPClient() *http.Client {
-	base := c.httpClient
-	if base == nil {
-		base = &http.Client{}
+// oauthHTTPClient returns the client for token exchange and refresh. The
+// token URL is usually taken from the server's metadata, so the request
+// may only reach the registered upstream's host or a public address, and
+// redirects aren't followed (netguard). Under netguard.PublicOnly, the
+// registered host isn't trusted either.
+func (c *Client) oauthHTTPClient(upstream Upstream) *http.Client {
+	return c.network.Client(netguard.HostOf(upstream.BaseURL), oauthTokenRequestTimeout)
+}
+
+var oauthErrorCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// OAuthErrorCode returns the OAuth "error" code from a JSON error reply when
+// it is a well-formed code (lowercase letters and underscores, at most 64),
+// else "". It is the only part of a remote OAuth reply that errors shown to
+// the admin may carry: anything more would let an upstream that points
+// Atryum at an internal URL read that URL's answer back.
+func OAuthErrorCode(body []byte) string {
+	var payload struct {
+		Error string `json:"error"`
 	}
-	return &http.Client{Transport: base.Transport, CheckRedirect: base.CheckRedirect, Jar: base.Jar, Timeout: oauthTokenRequestTimeout}
+	if json.Unmarshal(body, &payload) != nil || !oauthErrorCodePattern.MatchString(payload.Error) {
+		return ""
+	}
+	return payload.Error
 }
 
 func parseOAuthTokenResponse(statusCode int, bodyBytes []byte, operation string) (OAuthToken, error) {
 	var payload struct {
-		AccessToken      string `json:"access_token"`
-		RefreshToken     string `json:"refresh_token"`
-		TokenType        string `json:"token_type"`
-		Scope            string `json:"scope"`
-		ExpiresIn        int    `json:"expires_in"`
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		Scope        string `json:"scope"`
+		ExpiresIn    int    `json:"expires_in"`
+		Error        string `json:"error"`
 	}
 	_ = json.Unmarshal(bodyBytes, &payload)
 	if statusCode >= http.StatusBadRequest || payload.Error != "" || payload.AccessToken == "" {
-		// Surface as much of the AS response as we can; the bare status is
-		// useless for diagnosing why an OAuth token request failed.
-		snippet := strings.TrimSpace(string(bodyBytes))
-		if len(snippet) > 400 {
-			snippet = snippet[:400] + "…"
+		// The token URL may be an internal address on the registered host,
+		// so the reply is not echoed back to the admin: only the status and
+		// a well-formed OAuth error code (RFC 6749 §5.2). The full reply is in
+		// the debug log (ATRYUM_MCP_DEBUG).
+		if code := OAuthErrorCode(bodyBytes); code != "" {
+			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, code)
 		}
-		switch {
-		case payload.Error != "" && payload.ErrorDescription != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s — %s", operation, statusCode, payload.Error, payload.ErrorDescription)
-		case payload.Error != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, payload.Error)
-		case snippet != "":
-			return OAuthToken{}, fmt.Errorf("%s failed (status %d): %s", operation, statusCode, snippet)
-		default:
+		if len(bytes.TrimSpace(bodyBytes)) == 0 {
 			return OAuthToken{}, fmt.Errorf("%s failed with status %d (empty body)", operation, statusCode)
 		}
+		return OAuthToken{}, fmt.Errorf("%s failed (status %d) without a usable access token or OAuth error code", operation, statusCode)
 	}
 	var expiresAt *time.Time
 	if payload.ExpiresIn > 0 {
@@ -727,7 +767,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
 		if isMissingSessionRPCError(rpcResp.Error) {
-			c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			if c.debug {
+				c.debugf("upstream http tools.call missing session server=%s session=%q status=%d error=%s", upstream.Name, result.SessionID, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+			}
 			if retryErr := c.reinitializeRequiredHTTPSession(ctx, upstream, result.SessionID); retryErr != nil {
 				c.debugf("upstream http tools.call session retry init failed server=%s session=%q err=%v", upstream.Name, result.SessionID, retryErr)
 				return InvokeResult{}, retryErr
@@ -745,7 +787,9 @@ func (c *Client) invokeHTTP(ctx context.Context, upstream Upstream, tool string,
 		}
 	}
 	if len(rpcResp.Error) > 0 && string(rpcResp.Error) != "null" {
-		c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		if c.debug {
+			c.debugf("upstream http tools.call rpc error server=%s status=%d error=%s", upstream.Name, result.StatusCode, truncateForLog(rpcResp.Error, 600))
+		}
 		return InvokeResult{StatusCode: result.StatusCode, Body: rpcResp.Error, Failed: true}, nil
 	}
 	bodyBytes := rpcResp.Result
@@ -814,9 +858,13 @@ func (c *Client) forwardEnvelopeHTTP(ctx context.Context, upstream Upstream, env
 
 func (c *Client) doHTTPEnvelopeRaw(ctx context.Context, upstream Upstream, body []byte, protocolVersion, sessionID string) (*http.Response, error) {
 	endpoint := strings.TrimRight(upstream.BaseURL, "/")
-	client := c.httpClient
+	// Redirects are followed only within the upstream's own host: one to
+	// another host would carry the call, and any custom auth headers, to a
+	// host the admin never registered.
+	client := *c.httpClient
+	client.CheckRedirect = netguard.SameHostRedirects
 	if upstream.Timeout > 0 {
-		client = &http.Client{Timeout: upstream.Timeout}
+		client.Timeout = upstream.Timeout
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -868,13 +916,15 @@ func (c *Client) doHTTPEnvelope(ctx context.Context, upstream Upstream, body []b
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if sessionExpired {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+		if err != nil {
+			return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
+		}
 		return ForwardResult{StatusCode: resp.StatusCode, Body: bodyBytes, ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionExpired: true, SessionID: sessionID}, nil
 	}
 	respBody := new(bytes.Buffer)
-	_, err = respBody.ReadFrom(resp.Body)
-	if err != nil {
-		return ForwardResult{}, err
+	if _, err = respBody.ReadFrom(bodycap.Reader(resp.Body, bodycap.Result)); err != nil {
+		return ForwardResult{}, fmt.Errorf("upstream %q: %w", upstream.Name, err)
 	}
 	return ForwardResult{StatusCode: resp.StatusCode, Body: respBody.Bytes(), ContentType: contentType, ProtocolVersion: resp.Header.Get("MCP-Protocol-Version"), SessionID: sessionID}, nil
 }
@@ -1025,7 +1075,7 @@ func (c *Client) initializeHTTPSessionCandidates(ctx context.Context, upstream U
 }
 
 func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, protocolVersion string) (bool, error) {
-	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, upstream.BaseURL, protocolVersion, debugAuthSummary(upstream))
+	c.debugf("connection test http initialize server=%s url=%s protocol=%s auth=%s", upstream.Name, redactURLForLog(upstream.BaseURL), protocolVersion, debugAuthSummary(upstream))
 	initBody, err := json.Marshal(Envelope{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage([]byte("1")),
@@ -1046,7 +1096,9 @@ func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, p
 		c.debugf("connection test http transport error server=%s err=%v", upstream.Name, err)
 		return false, err
 	}
-	c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	if c.debug {
+		c.debugf("connection test http response server=%s status=%d content_type=%q protocol=%q body=%s", upstream.Name, result.StatusCode, result.ContentType, result.ProtocolVersion, truncateForLog(result.Body, 600))
+	}
 	if result.StatusCode >= http.StatusBadRequest {
 		c.clearSession(sessionKey(ctx, upstream))
 		return false, fmt.Errorf("upstream initialize using MCP %s failed: http %d: %s", protocolVersion, result.StatusCode, extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
@@ -1125,10 +1177,7 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 		return InvokeResult{}, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return InvokeResult{}, err
@@ -1137,8 +1186,9 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	if err != nil {
 		return InvokeResult{}, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return InvokeResult{}, err
 	}
@@ -1148,26 +1198,28 @@ func (c *Client) invokeStdio(ctx context.Context, upstream Upstream, tool string
 	}()
 
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return InvokeResult{}, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/call", map[string]any{
+	callID := c.nextRPCID()
+	if err := writeRPC(stdin, callID, "tools/call", map[string]any{
 		"name":      tool,
 		"arguments": input,
 	}); err != nil {
 		return InvokeResult{}, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readStdioRPC(cmd, reader, callID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return InvokeResult{}, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return InvokeResult{}, err
@@ -1187,10 +1239,7 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		return nil, fmt.Errorf("stdio upstream %q missing command", upstream.Name)
 	}
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -1199,8 +1248,9 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 	if err != nil {
 		return nil, err
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -1209,23 +1259,25 @@ func (c *Client) listToolsStdio(ctx context.Context, upstream Upstream) ([]Tool,
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
 	}); err != nil {
 		return nil, err
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		return nil, err
 	}
 	_ = writeRPC(stdin, c.nextRPCID(), "notifications/initialized", map[string]any{})
-	if err := writeRPC(stdin, c.nextRPCID(), "tools/list", map[string]any{}); err != nil {
+	listID := c.nextRPCID()
+	if err := writeRPC(stdin, listID, "tools/list", map[string]any{}); err != nil {
 		return nil, err
 	}
-	resp, err := readRPC(reader)
+	resp, err := readStdioRPC(cmd, reader, listID)
 	if err != nil {
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			return nil, fmt.Errorf("stdio upstream error: %s", strings.TrimSpace(stderr.String()))
 		}
 		return nil, err
@@ -1360,7 +1412,7 @@ func (c *Client) testHTTP(ctx context.Context, upstream Upstream) ConnectionTest
 	if strings.TrimSpace(upstream.OAuthAuthorizeURL) != "" && strings.TrimSpace(upstream.AuthToken) == "" {
 		message := "oauth connection required"
 		action := "connect this server"
-		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, upstream.OAuthAuthorizeURL, upstream.OAuthTokenURL)
+		c.debugf("connection test http validation server=%s err=%q action=%q oauth_authorize_url=%s oauth_token_url=%s", upstream.Name, message, action, redactURLForLog(upstream.OAuthAuthorizeURL), redactURLForLog(upstream.OAuthTokenURL))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, ReauthNeeded: false, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
 	if err := c.ensureHTTPSession(ctx, upstream); err != nil {
@@ -1386,18 +1438,15 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		c.debugf("connection test stdio validation server=%s err=%q action=%q", upstream.Name, message, action)
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
-	if strings.Contains(strings.ToLower(upstream.Name), "shortcut") && !hasCredentialEnv(upstream.Env) {
+	if strings.Contains(strings.ToLower(upstream.Name), "shortcut") && !hasCredentialEnv(upstream.Env) && !hasPassthroughCredential(upstream.Env) {
 		message := "missing credential environment variable"
 		action := "add the required API token env var"
 		c.debugf("connection test stdio validation server=%s err=%q action=%q env_keys=%s", upstream.Name, message, action, strings.Join(debugMapKeys(upstream.Env), ","))
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusNeedsAttention, AuthStatus: AuthStatusMissingCredentials, LastCheckOK: false, LastErrorSummary: &message, ActionRequired: &action}
 	}
-	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(upstream.Args, " "), strings.Join(debugMapKeys(upstream.Env), ","))
+	c.debugf("connection test stdio initialize server=%s command=%q args=%s env_keys=%s", upstream.Name, upstream.Command, strings.Join(redactArgsForLog(upstream.Args), " "), strings.Join(debugMapKeys(upstream.Env), ","))
 	cmd := exec.CommandContext(ctx, upstream.Command, upstream.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range upstream.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = c.stdioEnv(upstream)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		message := err.Error()
@@ -1408,8 +1457,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	stderr := new(bytes.Buffer)
+	stderr := new(lockedBuffer)
 	cmd.Stderr = stderr
+	cmd.WaitDelay = stdioWaitDelay
 	if err := cmd.Start(); err != nil {
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
@@ -1419,7 +1469,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		_ = cmd.Wait()
 	}()
 	reader := bufio.NewReader(stdout)
-	if err := writeRPC(stdin, c.nextRPCID(), "initialize", map[string]any{
+	initID := c.nextRPCID()
+	if err := writeRPC(stdin, initID, "initialize", map[string]any{
 		"protocolVersion": DefaultMCPProtocolVersion,
 		"clientInfo":      map[string]any{"name": "atryum", "version": version.Version},
 		"capabilities":    map[string]any{},
@@ -1427,9 +1478,9 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 		message := err.Error()
 		return ConnectionTestResult{Ok: false, Message: message, ConnectionStatus: ConnectionStatusUnreachable, AuthStatus: AuthStatusUnknown, LastCheckOK: false, LastErrorSummary: &message}
 	}
-	if _, err := readRPC(reader); err != nil {
+	if _, err := readStdioRPC(cmd, reader, initID); err != nil {
 		message := err.Error()
-		if stderr.Len() > 0 {
+		if stderr.Len() > 0 && !errors.Is(err, bodycap.ErrTooLarge) {
 			message = strings.TrimSpace(stderr.String())
 		}
 		action := classifyActionRequired(message)
@@ -1441,7 +1492,8 @@ func (c *Client) testStdio(ctx context.Context, upstream Upstream) ConnectionTes
 
 func extractSSEJSONRPCResponse(r io.Reader, expectedID json.RawMessage) ([]byte, error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
+	// A line holds a whole result plus its "data: " prefix.
+	scanner.Buffer(make([]byte, 1024*1024), int(bodycap.Result)+64)
 	var dataLines []string
 	flush := func() ([]byte, bool) {
 		if len(dataLines) == 0 {
@@ -1664,6 +1716,21 @@ func applyAuthHeaders(req *http.Request, upstream Upstream) {
 	}
 }
 
+// hasPassthroughCredential reports whether the passthrough list names a
+// credential-looking variable the host has set, so a token the server gets
+// from the host counts like one set in its env.
+func hasPassthroughCredential(env map[string]string) bool {
+	for _, name := range stdioPassthroughNames(env) {
+		if !stdioSecretLookingName(name) || stdioRefusedPassthrough(name) {
+			continue
+		}
+		if v, ok := os.LookupEnv(name); ok && v != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func hasCredentialEnv(env map[string]string) bool {
 	for key, value := range env {
 		upper := strings.ToUpper(key)
@@ -1692,9 +1759,14 @@ func writeRPC(w interface{ Write([]byte) (int, error) }, id int64, method string
 	return err
 }
 
-func readRPC(reader *bufio.Reader) (rpcResponse, error) {
+// readRPC returns the stdio reply to request wantID. Lines that aren't JSON,
+// notifications and replies carrying another id are skipped; an error with
+// a null id (the server couldn't read the request) is returned as the reply.
+// A line longer than bodycap.Result fails the call.
+func readRPC(reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	want := json.RawMessage(strconv.FormatInt(wantID, 10))
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readLine(reader, bodycap.Result)
 		if err != nil {
 			return rpcResponse{}, err
 		}
@@ -1702,14 +1774,99 @@ func readRPC(reader *bufio.Reader) (rpcResponse, error) {
 		if len(line) == 0 {
 			continue
 		}
+		switch classifyJSONRPCResponsePayload(line, want) {
+		case jsonRPCResponseIDMatch, jsonRPCResponseNullIDError:
+		default:
+			continue
+		}
 		var resp rpcResponse
 		if err := json.Unmarshal(line, &resp); err != nil {
 			continue
 		}
-		if len(resp.ID) == 0 && len(resp.Result) == 0 && len(resp.Error) == 0 {
+		return resp, nil
+	}
+}
+
+// stdioStderrCap is how much of a stdio server's stderr is kept for error
+// messages. The rest is read and dropped, so a noisy server can neither grow
+// the gateway's memory nor put megabytes into a call's error.
+const stdioStderrCap = 64 << 10
+
+// stderrTruncatedNote ends the stderr text when some of it was dropped.
+const stderrTruncatedNote = "…[stderr truncated]"
+
+// lockedBuffer collects the first stdioStderrCap bytes of a stdio server's
+// stderr. os/exec copies into it from its own goroutine until Wait, while an
+// error path reads it before Wait.
+type lockedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	truncated bool
+}
+
+// Write keeps what fits under the cap and drops the rest, but always reports
+// the whole of p as written: an error would stop os/exec's copy and leave the
+// server blocked on a full stderr pipe.
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	keep := p
+	if room := stdioStderrCap - b.buf.Len(); len(keep) > room {
+		keep = keep[:room]
+		b.truncated = true
+	}
+	b.buf.Write(keep)
+	return len(p), nil
+}
+
+func (b *lockedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+// String returns the kept stderr, ending with stderrTruncatedNote when some
+// was dropped.
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	// The cut may split a UTF-8 character.
+	return strings.ToValidUTF8(b.buf.String(), "") + "\n" + stderrTruncatedNote
+}
+
+// stdioWaitDelay bounds how long Wait waits for a stdio server's output pipes
+// once the server has exited or been killed: a grandchild it started can hold
+// them open long after.
+const stdioWaitDelay = 2 * time.Second
+
+// readStdioRPC is readRPC for a running stdio server. When the read fails, for
+// an oversized reply above all, the server is killed: it may be blocked
+// writing the rest of that reply into a pipe nobody reads, and would otherwise
+// hold the call until its timeout.
+func readStdioRPC(cmd *exec.Cmd, reader *bufio.Reader, wantID int64) (rpcResponse, error) {
+	resp, err := readRPC(reader, wantID)
+	if err != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	return resp, err
+}
+
+// readLine reads one newline-terminated line of at most max bytes.
+func readLine(reader *bufio.Reader, max int64) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if int64(len(line)+len(chunk)) > max {
+			return nil, fmt.Errorf("stdio upstream: %w (%d bytes)", bodycap.ErrTooLarge, max)
+		}
+		line = append(line, chunk...)
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		return resp, nil
+		return line, err
 	}
 }
 
@@ -1728,9 +1885,6 @@ func looksLikeToolError(body []byte) bool {
 				continue
 			}
 			if isErr, ok := obj["isError"].(bool); ok && isErr {
-				return true
-			}
-			if text, ok := obj["text"].(string); ok && strings.Contains(strings.ToLower(text), "not found") {
 				return true
 			}
 		}
@@ -1776,7 +1930,9 @@ func (c *Client) debugf(format string, args ...any) {
 	if !c.debug {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	// Error text and upstream replies can carry a credential back; mask
+	// it in the whole line.
+	log.Print("[mcp] " + RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
 
 func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionTestResult, started time.Time) {
@@ -1786,9 +1942,9 @@ func (c *Client) debugConnectionTestResult(upstream Upstream, result ConnectionT
 func debugTarget(upstream Upstream) string {
 	switch upstream.Mode {
 	case UpstreamModeHTTP:
-		return upstream.BaseURL
+		return redactURLForLog(upstream.BaseURL)
 	case UpstreamModeStdio:
-		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, upstream.Args...), " "))
+		return strings.TrimSpace(strings.Join(append([]string{upstream.Command}, redactArgsForLog(upstream.Args)...), " "))
 	default:
 		return ""
 	}
@@ -1832,12 +1988,4 @@ func debugStringPtr(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-func truncateForLog(b []byte, max int) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
 }

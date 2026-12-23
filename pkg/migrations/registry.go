@@ -180,5 +180,6 @@ func All() []Definition {
 		migration033(),
 		migration034(),
 		migration035(),
+		migration036(),
 	}
 }

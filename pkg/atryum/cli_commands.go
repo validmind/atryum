@@ -273,7 +273,7 @@ func agentUsage() string {
 
 Commands:
   list                                  List agents you can see.
-  create NAME [--description TEXT]      Create an agent (you become its owner).
+  create NAME [--description TEXT]      Create an agent, admins only (you become its owner).
   key list AGENT                        List API keys for an agent.
   key create AGENT [--name N] [--expires 30d] [--save PATH]
                                         Issue a new API key; the token prints once.
@@ -314,7 +314,7 @@ func runAgent(args []string, io cliIO) error {
 			return err
 		}
 		if len(agents) == 0 {
-			fmt.Fprintln(io.out, "No agents visible. Create one with `atryum agent create NAME`.")
+			fmt.Fprintln(io.out, "No agents visible. An admin can create one with `atryum agent create NAME` and add you to it.")
 			return nil
 		}
 		tw := tabwriter.NewWriter(io.out, 0, 4, 2, ' ', 0)
@@ -499,13 +499,13 @@ func setupClaudeUsage() string {
 
 One-shot Claude Code onboarding:
   1. signs in to Atryum (OAuth device flow) if the server requires it,
-  2. picks or creates the agent this machine will act as,
+  2. picks the agent this machine will act as (or creates it, admins only),
   3. issues an API key for it and stores it in ~/.atryum/agent-key (0600),
   4. installs the Claude Code hooks pointed at the server and that key.
 
 Options:
   --url URL          Atryum server (default: $ATRYUM_URL or http://localhost:8080).
-  --agent NAME|ID    Agent to act as; created if the name does not exist.
+  --agent NAME|ID    Agent to act as; created if the name does not exist (admins only).
                      Defaults to "Claude Code on <hostname>".
   -y, --yes          Do not prompt for confirmation.
   --allow-insecure-http

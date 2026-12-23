@@ -1,9 +1,12 @@
 package authprovider
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"strings"
+
+	"github.com/validmind/atryum/internal/mcp"
 )
 
 // debugEnabled mirrors the mcp.Client debug switch so the OAuth flow can be
@@ -17,5 +20,5 @@ func debugf(format string, args ...any) {
 	if !debugEnabled() {
 		return
 	}
-	log.Printf("[mcp-auth] "+format, args...)
+	log.Print("[mcp-auth] " + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }

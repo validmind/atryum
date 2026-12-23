@@ -100,6 +100,9 @@ func (s *stubService) Events(context.Context, string, invocation.EventListFilter
 }
 func (s *stubService) Approve(context.Context, string, string) error      { return nil }
 func (s *stubService) Deny(context.Context, string, string, string) error { return nil }
+func (s *stubService) Atomically(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 func (s *stubService) Submit(ctx context.Context, req invocation.ExternalSubmitRequest) (invocation.InvocationResponse, error) {
 	s.submitReq = &req
 	s.submitCtx = ctx
@@ -148,22 +151,22 @@ func (s *stubService) ListPlans(_ context.Context, filter invocation.PlanListFil
 func (s *stubService) ListPlanRevisions(context.Context, string) ([]invocation.Plan, error) {
 	return []invocation.Plan{}, nil
 }
-func (s *stubService) ApprovePlan(_ context.Context, id string, ttlSeconds int) (invocation.Plan, error) {
+func (s *stubService) ApprovePlan(_ context.Context, id string, ttlSeconds int, _ string) (invocation.Plan, error) {
 	s.planApproveID = id
 	s.planTTL = ttlSeconds
 	return s.plan, s.planErr
 }
-func (s *stubService) DenyPlan(_ context.Context, id string, message string) (invocation.Plan, error) {
+func (s *stubService) DenyPlan(_ context.Context, id string, message string, _ string) (invocation.Plan, error) {
 	s.planDenyID = id
 	s.planDenyMsg = message
 	return s.plan, s.planErr
 }
-func (s *stubService) RequestPlanRevision(_ context.Context, id string, feedback string) (invocation.Plan, error) {
+func (s *stubService) RequestPlanRevision(_ context.Context, id string, feedback string, _ string) (invocation.Plan, error) {
 	s.planReviseID = id
 	s.planFeedback = feedback
 	return s.plan, s.planErr
 }
-func (s *stubService) ExpirePlan(_ context.Context, id string) (invocation.Plan, error) {
+func (s *stubService) ExpirePlan(_ context.Context, id string, _ string) (invocation.Plan, error) {
 	s.planExpireID = id
 	return s.plan, s.planErr
 }
@@ -267,6 +270,8 @@ type stubManagedAgentsAdmin struct {
 	deleted  string
 	cleared  bool
 	claims   []managedagents.AgentClaimRequest
+	releases []managedagents.AgentClaimRequest
+	onClaim  func(managedagents.AgentClaimRequest) // runs inside ClaimAgent, before it returns
 }
 
 func (s *stubManagedAgentsAdmin) RegisterSession(_ context.Context, req managedagents.RegisterSessionRequest) (managedagents.SessionRegistration, error) {
@@ -310,13 +315,17 @@ func (s *stubManagedAgentsAdmin) ListAgents(context.Context, managedagents.ListA
 
 func (s *stubManagedAgentsAdmin) ClaimAgent(_ context.Context, req managedagents.AgentClaimRequest) (managedagents.AgentInfo, error) {
 	s.claims = append(s.claims, req)
+	if s.onClaim != nil {
+		s.onClaim(req)
+	}
 	if s.err != nil {
 		return managedagents.AgentInfo{}, s.err
 	}
 	return managedagents.AgentInfo{ID: req.ClaudeAgentID, Version: 1}, nil
 }
 
-func (s *stubManagedAgentsAdmin) ReleaseAgent(context.Context, managedagents.AgentClaimRequest) error {
+func (s *stubManagedAgentsAdmin) ReleaseAgent(_ context.Context, req managedagents.AgentClaimRequest) error {
+	s.releases = append(s.releases, req)
 	return nil
 }
 
@@ -2417,6 +2426,7 @@ func TestExternalInvocationPatchErrorStatusMapping(t *testing.T) {
 	}{
 		{"invalid transition maps to 409", fmt.Errorf("invocation inv_1 cannot move to completed from pending_approval: %w", invocation.ErrInvalidTransition), http.StatusConflict},
 		{"not owner maps to 403", fmt.Errorf("invocation inv_1: %w", invocation.ErrNotOwner), http.StatusForbidden},
+		{"proxied invocation maps to 403", fmt.Errorf("invocation inv_1: %w", invocation.ErrNotExternal), http.StatusForbidden},
 		{"missing invocation maps to 404", sql.ErrNoRows, http.StatusNotFound},
 		{"generic error maps to 400", fmt.Errorf("boom"), http.StatusBadRequest},
 		{"success maps to 200", nil, http.StatusOK},

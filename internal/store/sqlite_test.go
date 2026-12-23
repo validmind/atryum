@@ -47,8 +47,8 @@ func TestInitDB_FreshDatabase(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 35 {
-		t.Fatalf("expected 35 migrations, got %d", count)
+	if count != 36 {
+		t.Fatalf("expected 36 migrations, got %d", count)
 	}
 
 	// Verify all tables exist
@@ -77,8 +77,8 @@ func TestInitDB_Idempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 35 {
-		t.Fatalf("expected 35 migrations after double init, got %d", count)
+	if count != 36 {
+		t.Fatalf("expected 36 migrations after double init, got %d", count)
 	}
 }
 
@@ -821,9 +821,11 @@ func TestRefreshingOAuthCredentialStoreRefreshesExpiredCredential(t *testing.T) 
 	oauthRepo := NewOAuthRepo(db)
 	ctx := context.Background()
 	upstream := mcp.Upstream{
-		Name:              "oauth-refresh-srv",
-		Mode:              mcp.UpstreamModeHTTP,
-		BaseURL:           "http://localhost",
+		Name: "oauth-refresh-srv",
+		Mode: mcp.UpstreamModeHTTP,
+		// The token endpoint is on the upstream's own host: a token URL on
+		// another internal host is refused (netguard).
+		BaseURL:           tokenServer.URL + "/mcp",
 		OAuthTokenURL:     tokenServer.URL,
 		OAuthClientID:     "client-id",
 		OAuthClientSecret: "client-secret",
@@ -1084,8 +1086,8 @@ func TestInitDBToleratesRenumberedMigrationStamps(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 35 {
-		t.Fatalf("expected 35 migrations recorded, got %d", count)
+	if count != 36 {
+		t.Fatalf("expected 36 migrations recorded, got %d", count)
 	}
 
 	// The columns/tables the renumbered migrations add must still be
