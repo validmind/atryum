@@ -71,12 +71,13 @@ while IFS= read -r line; do
   if [[ -z "$line" ]]; then
     continue
   fi
+  [[ "$line" =~ \"id\":([0-9]+) ]] && id="${BASH_REMATCH[1]}" || id=null
   if [[ "$line" == *'"method":"initialize"'* ]]; then
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"fake-shortcut","version":"0.1.0"},"capabilities":{}}}'
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"serverInfo":{"name":"fake-shortcut","version":"0.1.0"},"capabilities":{}}}\n' "$id"
   elif [[ "$line" == *'"method":"notifications/initialized"'* ]]; then
     continue
   elif [[ "$line" == *'"method":"tools/call"'* ]]; then
-    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}'
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
     exit 0
   fi
 done
@@ -99,6 +100,7 @@ func TestBusinessToolErrorMarksInvocationFailed(t *testing.T) {
 			"jsonrpc": "2.0",
 			"id":      1,
 			"result": map[string]any{
+				"isError": true,
 				"content": []map[string]any{{"type": "text", "text": "Tool stories-does-not-exist not found"}},
 			},
 		})
@@ -1873,5 +1875,25 @@ func assertInvokeLifecycle(t *testing.T, service *invocation.Service, server, to
 	}
 	if events.Items[0].Timestamp.IsZero() {
 		t.Fatal("expected event timestamp")
+	}
+}
+
+// A disabled agent is refused on Invoke and Submit whatever identity reached
+// it, before any upstream or store is touched (this service has neither).
+func TestDisabledAgentIsRefusedOnEveryEntryPoint(t *testing.T) {
+	agents := agentLookupStub{byAgentID: map[string]invocation.AgentRecord{
+		"off-cli": {ID: "off", Disabled: true},
+	}}
+	service := invocation.NewService(nil, nil, nil, nil, policy.AlwaysApproveProvider{}, 5*time.Second, nil, agents, nil, nil)
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{AgentID: "off-cli", Method: auth.IdentityMethodJWT})
+
+	if _, err := service.Invoke(ctx, invocation.CreateInvocationRequest{Server: "srv", Tool: "t", Input: map[string]any{}}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Invoke err = %v, want ErrAgentDisabled", err)
+	}
+	if _, err := service.Submit(ctx, invocation.ExternalSubmitRequest{Tool: "t", Input: map[string]any{}}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Submit err = %v, want ErrAgentDisabled", err)
+	}
+	if _, err := service.Submit(context.Background(), invocation.ExternalSubmitRequest{Tool: "t", Input: map[string]any{}, AgentID: "off-cli"}); !errors.Is(err, invocation.ErrAgentDisabled) {
+		t.Fatalf("Submit with a self-declared agent_id err = %v, want ErrAgentDisabled", err)
 	}
 }

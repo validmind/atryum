@@ -344,13 +344,14 @@ func (r *RulesRepo) ListApprovalRules(ctx context.Context) ([]invocation.Approva
 // InsertBefore inserts rule into the priority list just above the rule with anchorID.
 // If anchorID is empty, the rule is inserted at position 0 (highest priority).
 // All rules at or after the anchor's position have their order incremented by 1.
+// It joins the transaction ctx carries (see WithTx), else runs in its own.
 func (r *RulesRepo) InsertBefore(ctx context.Context, anchorID string, rule Rule) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
+	return InTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		return r.insertBefore(ctx, tx, anchorID, rule)
+	})
+}
 
+func (r *RulesRepo) insertBefore(ctx context.Context, tx *sql.Tx, anchorID string, rule Rule) error {
 	var insertOrder int
 	if anchorID == "" {
 		insertOrder = 0
@@ -394,11 +395,8 @@ func (r *RulesRepo) InsertBefore(ctx context.Context, anchorID string, rule Rule
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, insQ, insArgs...); err != nil {
-		return err
-	}
-
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, insQ, insArgs...)
+	return err
 }
 
 func encodeRulePatterns(rule Rule) (serverJSON string, toolJSON string, agentCUIDsJSON string, err error) {

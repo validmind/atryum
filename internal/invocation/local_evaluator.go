@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +13,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/validmind/atryum/internal/bodycap"
 )
 
 // tokenUsage carries LLM token counts back from a provider call for gen_ai spans.
@@ -193,7 +194,10 @@ func (e *LocalEvaluatorClient) callOpenAI(ctx context.Context, cfg LocalLLMConfi
 		return "", tokenUsage{}, err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+	if err != nil {
+		return "", tokenUsage{}, fmt.Errorf("openai api reply: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		return "", tokenUsage{}, fmt.Errorf("openai api error %d: %s", resp.StatusCode, truncate(string(respBody), 200))
 	}
@@ -249,7 +253,10 @@ func (e *LocalEvaluatorClient) callAnthropic(ctx context.Context, cfg LocalLLMCo
 		return "", tokenUsage{}, err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+	if err != nil {
+		return "", tokenUsage{}, fmt.Errorf("anthropic api reply: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		return "", tokenUsage{}, fmt.Errorf("anthropic api error %d: %s", resp.StatusCode, truncate(string(respBody), 200))
 	}

@@ -8,6 +8,8 @@ import (
 
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/invocation"
+	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/pkg/authz"
 	"github.com/validmind/atryum/pkg/migrations"
@@ -98,6 +100,7 @@ type options struct {
 	agentMiddleware     func(http.Handler) http.Handler
 	tenants             func(context.Context) ([]string, error)
 	issuerResolver      IssuerResolver
+	publicUpstreamsOnly bool
 }
 
 type extensionMigrations struct {
@@ -408,4 +411,48 @@ type IssuerResolver = auth.IssuerResolver
 // [[auth]] issuer at startup.
 func WithIssuerResolver(f IssuerResolver) Option {
 	return func(o *options) { o.issuerResolver = f }
+}
+
+// WithPublicUpstreamsOnly makes Atryum reach upstream MCP servers, and their
+// OAuth servers, only on public addresses. It is for an embedding program
+// whose upstreams are registered by people it doesn't trust with its own
+// network, such as a hosted service where each customer's admin adds MCP
+// servers by URL: without it, an upstream URL on an internal address makes
+// Atryum call that address and hand the reply to the agent.
+//
+// It covers every connection Atryum makes for an HTTP upstream: initialize,
+// tools/list, tools/call and forwarded MCP methods (JSON and streamed
+// replies alike), redirects, the server test, and OAuth discovery, client
+// registration and token exchange and refresh. Each connection must go to a
+// public address: loopback, private, link-local, unique-local, shared
+// (100.64.0.0/10), reserved, multicast and unspecified addresses are
+// refused, as is the cloud metadata address, and a NAT64 or 6to4 address is
+// judged by the IPv4 address it carries. The upstream's own host is not
+// trusted, whatever it resolves to. The address is checked when the
+// connection is dialed, on the IP actually dialed, so a name that resolves
+// to a public address when it is saved and to an internal one later (DNS
+// rebinding) is still refused. These connections ignore HTTP proxy
+// settings (HTTP_PROXY, HTTPS_PROXY), since the check must see the address
+// connected to. Redirects of MCP calls are followed only within the
+// upstream's host, and OAuth requests follow none.
+//
+// A refused call fails before any connection is made, with an error naming
+// the host, the address and why ("refused to contact ... only public
+// addresses are reached"); it carries nothing from the address.
+//
+// Stdio upstreams start a local process rather than connect, and are not
+// covered: an embedder applying this rule shouldn't let untrusted admins
+// register them. Without this option, Atryum trusts the host an admin
+// registered on any address but cloud metadata, and checks only the OAuth
+// URLs an upstream advertises.
+func WithPublicUpstreamsOnly() Option {
+	return func(o *options) { o.publicUpstreamsOnly = true }
+}
+
+// upstreamClient builds the client Atryum contacts upstreams with.
+func (o options) upstreamClient() *mcp.Client {
+	if o.publicUpstreamsOnly {
+		return mcp.NewGuardedHTTPClient(netguard.PublicOnly)
+	}
+	return mcp.NewHTTPClient()
 }

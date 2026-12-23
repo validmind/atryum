@@ -12,6 +12,7 @@ import (
 
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/store"
+	"github.com/validmind/atryum/pkg/authz"
 	_ "modernc.org/sqlite"
 )
 
@@ -53,7 +54,7 @@ func newIdentityRig(t *testing.T) *identityRig {
 	h.SetIdentityStores(users, members, keys)
 	h.SetAgentKeyResolver(NewAgentKeyResolver(keys, agents))
 	h.SetAuthz(nil, NewUserProvisioner(users))
-	return &identityRig{t: t, rig: rig, h: h.Routes(), users: users, members: members, keys: keys, agents: agents}
+	return &identityRig{t: t, rig: rig, h: h.Routes(), users: users, members: members, keys: keys, agents: agents, db: db, api: h}
 }
 
 func (r *identityRig) token(subject string, admin bool) string {
@@ -239,30 +240,6 @@ func TestAgentAPIKeysEndToEnd(t *testing.T) {
 	}
 	if w = r.do(http.MethodPatch, "/api/v1/users/"+adminID, admin, `{"disabled":true}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("self-disable should be 400, got %d %s", w.Code, w.Body.String())
-	}
-}
-
-func TestMemberCreatedAgentIsOwnedByCreator(t *testing.T) {
-	r := newIdentityRig(t)
-	member := r.token("member-2", false)
-	w := r.do(http.MethodPost, "/api/v1/agents", member, `{"name":"Mine","enabled":true}`)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("member create agent: %d %s", w.Code, w.Body.String())
-	}
-	id := decode[OperatorAgent](t, w).CUID
-	me := decode[MeResponse](t, r.do(http.MethodGet, "/api/v1/me", member, ""))
-	if len(me.AgentIDs) != 1 || me.AgentIDs[0] != id {
-		t.Fatalf("creator should be a member of the new agent, got %+v", me)
-	}
-	if w = r.do(http.MethodPost, "/api/v1/agents/"+id+"/keys", member, `{"name":"k"}`); w.Code != http.StatusCreated {
-		t.Fatalf("creator should be able to issue keys: %d %s", w.Code, w.Body.String())
-	}
-	// Editing/deleting stays admin-only in the open core.
-	if w = r.do(http.MethodPatch, "/api/v1/agents/"+id, member, `{"name":"Renamed"}`); w.Code != http.StatusForbidden {
-		t.Fatalf("member edit should be 403, got %d", w.Code)
-	}
-	if w = r.do(http.MethodDelete, "/api/v1/agents/"+id, member, ""); w.Code != http.StatusForbidden {
-		t.Fatalf("member delete should be 403, got %d", w.Code)
 	}
 }
 
@@ -597,7 +574,9 @@ func newManagedAgentsIdentityRig(t *testing.T, claudeID string) (*identityRig, *
 	h.SetAuthValidator(rig.v)
 	h.SetIdentityStores(users, members, keys)
 	h.SetAgentKeyResolver(NewAgentKeyResolver(keys, agents))
-	h.SetAuthz(nil, NewUserProvisioner(users))
+	// The Claude Managed Agent rules matter where members can create agents,
+	// so this rig installs an embedder's authorizer that lets them.
+	h.SetAuthz(agentCreators{authz.Default{Members: members}}, NewUserProvisioner(users))
 	managed := &stubManagedAgentsAdmin{}
 	h.SetManagedAgents(managed)
 	h.SetManagedAgentBindings(bindings)
@@ -654,14 +633,15 @@ func TestForceConnectLeavesTheOtherAgentsAliasWhenAWriteFails(t *testing.T) {
 
 func boundAgent(t *testing.T, bindings *store.ManagedAgentBindingRepo, agents *store.AgentsRepo, claudeID string) string {
 	t.Helper()
-	if rec, err := agents.GetByAgentID(context.Background(), claudeID); err == nil {
-		return rec.ID // an alias wins over a binding when Atryum resolves an agent
+	// A binding wins over an alias when Atryum resolves an agent.
+	if b, err := bindings.GetByClaudeAgentID(context.Background(), "", claudeID); err == nil {
+		return b.AgentCUID
 	}
-	b, err := bindings.GetByClaudeAgentID(context.Background(), "", claudeID)
+	rec, err := agents.GetByAgentID(context.Background(), claudeID)
 	if err != nil {
-		t.Fatalf("binding for %s: %v", claudeID, err)
+		t.Fatalf("no binding or alias for %s: %v", claudeID, err)
 	}
-	return b.AgentCUID
+	return rec.ID
 }
 
 func TestMemberCannotAliasAnotherAgentsClaudeManagedAgent(t *testing.T) {

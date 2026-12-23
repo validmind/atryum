@@ -2,8 +2,10 @@ package managedagents
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
@@ -444,6 +446,24 @@ func (w *watcher) handleToolUse(ctx context.Context, evt RawEvent) bool {
 	}
 	source := w.cfgSource(tu)
 	eventID := tu.EventID
+	// The idempotency key is the event ID, and Submit compares tool and input
+	// but not the event kind, which picks the reply shape (tool_confirmation
+	// or custom_tool_result). A replay of a known event with its kind changed
+	// is a conflict, like a changed tool or input, and keeps the kind first
+	// recorded. A call with no kind record (its kind write failed after
+	// Submit) has nothing to compare and counts as matching.
+	// Failing to read the recorded kind is not "no kind": the event is held,
+	// like a failed Submit (not advanced; a later event can move the cursor
+	// past it).
+	isCustom, known, err := w.recordedToolUseKind(ctx, eventID)
+	if err != nil {
+		w.log().Warn("read recorded tool-use kind failed", "tool_use_event_id", eventID, "error", err)
+		return false
+	}
+	if known && isCustom != tu.IsCustom {
+		w.log().Warn("tool-use replay changed its kind; ignoring it", "tool_use_event_id", eventID, "kind", tu.Kind, "error", invocation.ErrIdempotencyConflict)
+		return false
+	}
 	sessionContext := w.recentSessionContext()
 	resp, err := w.svc.inv.Submit(auth.WithIdentity(ctx, w.identity()), invocation.ExternalSubmitRequest{
 		Source:                 source,
@@ -685,17 +705,35 @@ func (w *watcher) pendingCall(ctx context.Context, toolUseEventID string, needKi
 }
 
 func (w *watcher) customToolUse(ctx context.Context, toolUseEventID string) (bool, bool) {
+	isCustom, ok, err := w.recordedToolUseKind(ctx, toolUseEventID)
+	if err != nil {
+		w.log().Debug("could not recover persisted tool-use kind", "tool_use_event_id", toolUseEventID, "error", err)
+		return false, false
+	}
+	return isCustom, ok
+}
+
+// recordedToolUseKind returns the kind first recorded for a tool-use event.
+// known is false, with no error, only when nothing is recorded: no audit
+// store, no invocation for the event, or one recorded before kinds were
+// persisted. A failed read returns its error.
+func (w *watcher) recordedToolUseKind(ctx context.Context, toolUseEventID string) (isCustom, known bool, err error) {
 	if isCustom, ok := w.cachedCustomToolUse(toolUseEventID); ok {
-		return isCustom, ok
+		return isCustom, true, nil
+	}
+	if w.svc.audit == nil {
+		return false, false, nil
 	}
 	inv, err := w.svc.audit.GetByIdempotencyKey(ctx, strings.TrimSpace(w.reg.AgentID), toolUseEventID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	events, _, err := w.svc.audit.ListEvents(ctx, inv.InvocationID, invocation.EventListFilter{Limit: 200})
 	if err != nil {
-		w.log().Debug("could not recover persisted tool-use kind", "tool_use_event_id", toolUseEventID, "invocation_id", inv.InvocationID, "error", err)
-		return false, false
+		return false, false, fmt.Errorf("list events of %s: %w", inv.InvocationID, err)
 	}
 	isCustom, ok := findPersistedToolUseKind(events, toolUseEventID)
 	w.mu.Lock()
@@ -707,7 +745,7 @@ func (w *watcher) customToolUse(ctx context.Context, toolUseEventID string) (boo
 		w.rememberToolUseLocked(toolUseEventID)
 	}
 	w.mu.Unlock()
-	return isCustom, ok
+	return isCustom, ok, nil
 }
 
 func findPersistedToolUseKind(events []invocation.Event, toolUseEventID string) (bool, bool) {

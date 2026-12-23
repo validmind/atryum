@@ -246,11 +246,16 @@ stateDiagram-v2
     executing --> cancelled: PATCH cancelled
 ```
 
-The state diagram shows the supported caller contract, not enforced transitions.
-`RecordExecution` currently validates only the transition to `running`; the terminal
-reports (`completed`, `failed`, `cancelled`) are applied without checking the prior
-status, so callers must not report a terminal outcome before approval. When inbound auth supplies an agent identity, the service also checks that
-the invocation belongs to that agent. In no-auth mode, ownership cannot be verified.
+`RecordExecution` enforces these transitions (plus `pending_approval --> cancelled`, an
+executor abandoning a call that was never approved). Each report is written only if the
+invocation is still in the status it was read in, so of two reports that race, one is
+recorded and the other gets `409 Conflict`: a finished invocation (succeeded, failed,
+cancelled, denied) is never overwritten. Repeating the recorded outcome is an idempotent
+`200`. Only invocations made by `Submit` accept reports; a `PATCH` for a call the gateway
+proxied (`Invoke`, which has an upstream) gets `403 Forbidden`, since its result is the
+upstream's reply. When inbound auth supplies an agent identity, the service also checks
+that the invocation belongs to that agent (`403` otherwise). In no-auth mode, ownership
+cannot be verified.
 
 ## Managed Agents bridge
 
@@ -319,6 +324,21 @@ to it is written in one transaction with its `invocation_events` row, so state
 and history cannot disagree; an embedding program's event hook
 (`pkg/atryum.WithEventHook`) runs inside that same transaction.
 
+Plans follow the same rule. Every plan status change (a reviewer's approve,
+deny or revise, an agent's cancel, a revision superseding its parent, expiry
+and completion) is written only while the plan is still in the status it was
+read in, together with its `plan_events` row. Of two changes that race, one is
+recorded; the other writes nothing and the API answers `409 Conflict`
+(`invocation.ErrPlanConflict`). Each declared plan step runs at most once: the
+call that runs a step claims it (`invocations.plan_step_claim`, unique per
+plan and step) in the transaction that approves it, before the tool runs. A
+call for a step that has already run, or for an earlier step than one that
+has, is refused without asking the adherence judge, and a second call that
+races for the same step is refused when it tries to claim it. A person
+approving a held call for a step another call has since run gets
+`409 Conflict` (`invocation.ErrPlanStepTaken`). A step that failed counts as
+run: retrying it needs a revised plan.
+
 ## Embedding
 
 `pkg/atryum` runs this server as a library. Besides extra routes, migrations and
@@ -341,6 +361,14 @@ the database handle, an embedding program can set:
   registry); when off, an `atr_` bearer gets 401. The decider and event hook see
   how each caller authenticated (`ToolCall.Auth`, `Invocation.Auth`).
 - `WithDatabaseURL`: the database URL, overriding the config file.
+- `WithPublicUpstreamsOnly`: every connection made for an HTTP upstream (MCP
+  calls, redirects, the server test, OAuth discovery, client registration and
+  token requests) reaches only public addresses, for a program whose
+  upstreams are registered by people it doesn't trust with its network. The
+  registered host isn't trusted, the cloud metadata address and a URL with no
+  host are refused, and the address is checked when it is dialed, so DNS
+  rebinding can't get around it. These connections ignore HTTP proxy
+  settings. Stdio upstreams aren't covered.
 
 ### Tenants
 
@@ -446,7 +474,12 @@ Inbound and upstream authentication are separate trust boundaries:
 
 - Agent runtime auth accepts two bearer shapes. A token starting with `atr_` is an
   Atryum API key: it is hashed and resolved against `api_keys` (joined to the creator's
-  `users.disabled_at`), and identifies the agent as the `agents.id` the key points at.
+  `users.disabled_at`, and, for a creator Atryum's own login provisioned
+  (`users.last_login_at` set), requiring them to still be an admin or a member of the
+  key's agent), and identifies the agent as the `agents.id` the key points at. Users rows
+  an embedder writes itself have no `last_login_at`; their keys skip the role and
+  membership check, and `agent_members` is read in a separate statement only when the
+  check applies, so an embedder's database role needs no privileges on it.
   Any other bearer is an IdP JWT whose configured agent identity claim is used. Either
   way the invocation service receives the same trusted identity for rule targeting and
   ownership checks, and records the issuer, method (`jwt`, `api_key`, or `no_auth` for a
@@ -459,7 +492,16 @@ Inbound and upstream authentication are separate trust boundaries:
   the configured admin claim is present, member otherwise). Authorization is decided per
   route through `authz.Authorizer`: legacy operator routes require admin; agents, their
   keys and members are authorized by membership. Disabling a user revokes the keys they
-  issued; removing a member revokes their keys on that agent.
+  issued; removing a member revokes their keys on that agent. Because key resolution
+  re-checks the creator's role and membership, a demoted admin's cross-agent keys stop
+  at once and a cascade that fails part-way leaves no key usable.
+- A disabled agent (`agents.enabled = false`) is refused by the invocation service on
+  Invoke, Submit and SubmitPlan for every identity that resolves to it (key, JWT,
+  self-declared ID, Managed Agent binding) with `invocation.ErrAgentDisabled` (HTTP 403).
+  The MCP proxy refuses the methods it forwards to the upstream as they are (anything but
+  `initialize`, `tools/list` and `tools/call`) the same way.
+  The default-agent fallback is not consulted, so disabling the default agent doesn't
+  refuse unregistered callers.
 - The open core owns authentication and this minimal identity model. Embedding programs
   layer richer roles and groups on top by replacing the `Authorizer`
   (`pkg/atryum.WithAuthorizer`), mounting routes behind the operator auth chain

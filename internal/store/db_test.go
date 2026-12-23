@@ -88,7 +88,7 @@ func TestMigrationRegistryPreservesExistingVersionsAndNames(t *testing.T) {
 		{33, "033_invocation_auth"},
 		{34, "034_tenant_scope"},
 		{35, "035_invocation_cwd"},
-		{36, "036_force_row_security"},
+		{36, "036_plan_step_claim"},
 	}
 	for i, w := range want {
 		if migrations[i].Version != w.version || migrations[i].Name != w.name {

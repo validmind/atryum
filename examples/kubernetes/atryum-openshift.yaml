@@ -230,7 +230,11 @@ spec:
         - name: atryum-config
           secret:
             secretName: atryum-config
-            defaultMode: 0400
+            # World-readable so the image's non-root user can read it: UID 65532
+            # on Kubernetes, the namespace-assigned UID on OpenShift. Kubernetes
+            # writes Secret files as root without an fsGroup, so 0400 would
+            # lock it out.
+            defaultMode: 0444
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"github.com/validmind/atryum/internal/invocation/policy"
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/internal/secrets"
 	"github.com/validmind/atryum/internal/store"
 	"github.com/validmind/atryum/internal/telemetry"
@@ -230,6 +232,12 @@ func runServer(args []string, o options) error {
 	if err := configureLogging(cfg.Server.LogLevel); err != nil {
 		return err
 	}
+	// OAuth discovery, registration and token requests also trust these
+	// login hosts, each for the MCP server it is listed under (netguard).
+	netguard.SetTrustedLoginHosts(cfg.Server.TrustedLoginHosts)
+	if len(cfg.Server.TrustedLoginHosts) > 0 {
+		log.Printf("oauth: trusted login hosts (mcp server=login host): %s", strconv.Quote(strings.Join(cfg.Server.TrustedLoginHosts, ", ")))
+	}
 	backendClient, err := backendclient.NewClient(cfg.Backend)
 	if err != nil {
 		return fmt.Errorf("backend config: %w", err)
@@ -401,7 +409,10 @@ func runServer(args []string, o options) error {
 			}
 		}
 	}
-	client := mcp.NewHTTPClient()
+	if err := mcp.CheckConfiguredUpstreams(cfg); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	client := o.upstreamClient()
 	resolver := mcp.NewResolver(serverRepo, cfg).WithCredentials(store.NewRefreshingOAuthCredentialStore(oauthRepo, client))
 	if o.upstreamCredentials != nil {
 		resolver = resolver.WithCredentialProvider(upstreamCredentialProvider(o.upstreamCredentials))
@@ -532,6 +543,11 @@ func runServer(args []string, o options) error {
 		log.Printf("inbound auth disabled (no [[auth]] section configured)")
 	}
 	handler.SetAPIKeyAuth(cfg.APIKey)
+	handler.SetRequestBodyLimits(cfg.Server.MaxRequestBodyBytes, cfg.Server.MaxAPIRequestBodyBytes)
+	ceiling, apiLimit := handler.RequestBodyLimits()
+	for _, line := range bodyLimitLogLines(ceiling, apiLimit, cfg.Server.MaxAPIRequestBodyBytes) {
+		log.Print(line)
+	}
 	if cfg.APIKey.Enabled() {
 		log.Printf("api key auth enabled for /invocations/{agent_id} and /agent_ids")
 	} else {
@@ -558,6 +574,7 @@ func runServer(args []string, o options) error {
 				return err
 			}
 			handler.RequireOperatorToken(token)
+			handler.SetPublicBaseURL(cfg.Server.PublicBaseURL)
 			logOperatorTokenNotice(cfg.Server, token, source, path)
 		}
 	}
@@ -644,6 +661,18 @@ func runServer(args []string, o options) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	return nil
+}
+
+// bodyLimitLogLines are the startup lines for the request body limits in
+// effect (ceiling, api), with a warning when the configured API limit
+// (configuredAPI, 0 when unset) is above the ceiling: the ceiling is applied
+// first, so the configured API limit then has no effect.
+func bodyLimitLogLines(ceiling, api, configuredAPI int64) []string {
+	lines := []string{fmt.Sprintf("request body limits: %d bytes on every route and the agent routes, %d bytes on the operator API", ceiling, api)}
+	if configuredAPI > ceiling {
+		lines = append(lines, fmt.Sprintf("WARNING: max_api_request_body_bytes (%d) is above max_request_body_bytes (%d); the ceiling applies", configuredAPI, ceiling))
+	}
+	return lines
 }
 
 // tracedHandler opens a root span per request, except for health probes:
@@ -867,9 +896,9 @@ func parseAgentIDs(raw string) []string {
 }
 
 // warnIdentityConflicts logs every identity one agent has as an alias while
-// another has it bound as a Claude Managed Agent. The alias wins, so the alias
-// holder gets that agent's calls. The API refuses new ones; this finds those
-// made before it did.
+// another has it bound as a Claude Managed Agent. The binding wins, so the
+// alias does nothing; the API refuses new ones, and this finds those made
+// before it did.
 func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindings *store.ManagedAgentBindingRepo) {
 	conflicts, err := store.IdentityConflicts(ctx, agents, bindings)
 	if err != nil {
@@ -881,7 +910,7 @@ func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindin
 		if bound == "" {
 			bound = c.BindingAgent.ID
 		}
-		slog.Warn("agent ID claimed by two agents; its calls go to the alias holder. Remove it from one of them.",
+		slog.Warn("agent ID claimed by two agents; its calls go to the agent it is bound to. Remove the alias.",
 			"agent_id", c.Identity,
 			"alias_of", c.AliasAgent.VMName, "alias_agent_cuid", c.AliasAgent.ID,
 			"bound_to", bound, "bound_agent_cuid", c.BindingAgent.ID)
@@ -891,26 +920,36 @@ func warnIdentityConflicts(ctx context.Context, agents *store.AgentsRepo, bindin
 func (a *agentsLookupAdapter) GetByAgentID(ctx context.Context, agentID string) (invocation.AgentRecord, error) {
 	// Key-authenticated agents carry the agents.id itself as their identity
 	// (the key row points at exactly one agent), so try the primary key
-	// before the legacy agent_ids alias list.
+	// first.
 	if rec, err := a.repo.Get(ctx, agentID); err == nil {
-		return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+		return toInvocationAgentRecord(rec), nil
+	}
+	// A Claude Managed Agent binding comes before the legacy agent_ids alias
+	// list: only an admin can bind a Claude agent, while an agent's members
+	// can set its aliases, so an alias on a bound Claude agent ID must not
+	// take over that agent's calls.
+	if a.managedBindings != nil {
+		binding, err := a.managedBindings.GetByClaudeAgentID(ctx, "", agentID)
+		switch {
+		case err == nil:
+			if rec, err := a.repo.Get(ctx, binding.AgentCUID); err == nil {
+				return toInvocationAgentRecord(rec), nil
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return invocation.AgentRecord{}, err
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return invocation.AgentRecord{}, err
+		}
 	}
 	rec, err := a.repo.GetByAgentID(ctx, agentID)
-	if err == nil {
-		return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
-	}
-	if a.managedBindings == nil {
-		return invocation.AgentRecord{}, err
-	}
-	binding, bindErr := a.managedBindings.GetByClaudeAgentID(ctx, "", agentID)
-	if bindErr != nil {
-		return invocation.AgentRecord{}, err
-	}
-	rec, err = a.repo.Get(ctx, binding.AgentCUID)
 	if err != nil {
 		return invocation.AgentRecord{}, err
 	}
-	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+	return toInvocationAgentRecord(rec), nil
+}
+
+func toInvocationAgentRecord(rec store.AgentRecord) invocation.AgentRecord {
+	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs), Disabled: !rec.Enabled}
 }
 
 func (a *agentsLookupAdapter) GetByVMCUID(ctx context.Context, vmCUID string) (invocation.AgentRecord, error) {
@@ -918,7 +957,7 @@ func (a *agentsLookupAdapter) GetByVMCUID(ctx context.Context, vmCUID string) (i
 	if err != nil {
 		return invocation.AgentRecord{}, err
 	}
-	return invocation.AgentRecord{ID: rec.ID, VMCUID: rec.VMCUID, VMOrganizationCUID: rec.VMOrganizationCUID, Charter: rec.Charter, Tags: rec.Tags, AgentIDs: parseAgentIDs(rec.AgentIDs)}, nil
+	return toInvocationAgentRecord(rec), nil
 }
 
 // llmConfigsLookupAdapter bridges store.LLMConfigsRepo → invocation.LLMConfigProvider.

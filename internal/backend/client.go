@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/config"
 )
 
@@ -163,7 +164,7 @@ func (c *Client) FetchAgents(ctx context.Context, orgCUID, agentRecordTypeSlug s
 	}
 
 	var payload AgentsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return AgentsResponse{}, fmt.Errorf("decode agents response: %w", err)
 	}
 	return payload, nil
@@ -189,7 +190,7 @@ func (c *Client) FetchModelConfigs(ctx context.Context) (ModelConfigsResponse, e
 	}
 
 	var payload ModelConfigsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return ModelConfigsResponse{}, fmt.Errorf("decode model-configs response: %w", err)
 	}
 	return payload, nil
@@ -255,7 +256,7 @@ func (c *Client) FetchOrganizations(ctx context.Context) (VMOrgsResponse, error)
 	}
 
 	var payload VMOrgsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return VMOrgsResponse{}, fmt.Errorf("decode organizations response: %w", err)
 	}
 	return payload, nil
@@ -294,7 +295,7 @@ func (c *Client) FetchPrimaryRecordTypes(ctx context.Context, orgCUID string) (V
 	}
 
 	var payload VMRecordTypesResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return VMRecordTypesResponse{}, fmt.Errorf("decode primary-record-types response: %w", err)
 	}
 	return payload, nil
@@ -337,7 +338,7 @@ func (c *Client) FetchCustomFields(ctx context.Context, orgCUID, primaryRecordTy
 	}
 
 	var payload VMCustomFieldsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return VMCustomFieldsResponse{}, fmt.Errorf("decode custom-fields response: %w", err)
 	}
 	return payload, nil
@@ -409,7 +410,7 @@ func (c *Client) EvaluateToolCall(ctx context.Context, req EvaluateRequest) (Eva
 	}
 
 	var payload EvaluateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return EvaluateResponse{}, fmt.Errorf("decode evaluate response: %w", err)
 	}
 	return payload, nil
@@ -478,7 +479,7 @@ func (c *Client) CharterPreview(ctx context.Context, agentVMCUID, charterFieldKe
 	}
 
 	var payload CharterPreviewResult
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decode charter-preview response: %w", err)
 	}
 	return &payload, nil
@@ -532,7 +533,7 @@ func (c *Client) SummarizeInvocation(ctx context.Context, req SummarizeInvocatio
 	}
 
 	var payload SummarizeInvocationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return SummarizeInvocationResponse{}, fmt.Errorf("decode summarize-invocation response: %w", err)
 	}
 	return payload, nil
@@ -557,7 +558,7 @@ func (c *Client) CheckConnection(ctx context.Context) (ConnectionResponse, error
 	}
 
 	var payload ConnectionResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.Result)).Decode(&payload); err != nil {
 		return ConnectionResponse{}, fmt.Errorf("decode backend connection response: %w", err)
 	}
 	if !payload.OK {

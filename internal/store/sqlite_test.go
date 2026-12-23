@@ -821,9 +821,11 @@ func TestRefreshingOAuthCredentialStoreRefreshesExpiredCredential(t *testing.T) 
 	oauthRepo := NewOAuthRepo(db)
 	ctx := context.Background()
 	upstream := mcp.Upstream{
-		Name:              "oauth-refresh-srv",
-		Mode:              mcp.UpstreamModeHTTP,
-		BaseURL:           "http://localhost",
+		Name: "oauth-refresh-srv",
+		Mode: mcp.UpstreamModeHTTP,
+		// The token endpoint is on the upstream's own host: a token URL on
+		// another internal host is refused (netguard).
+		BaseURL:           tokenServer.URL + "/mcp",
 		OAuthTokenURL:     tokenServer.URL,
 		OAuthClientID:     "client-id",
 		OAuthClientSecret: "client-secret",

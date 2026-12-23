@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/validmind/atryum/internal/api"
+	"github.com/validmind/atryum/internal/bodycap"
 )
 
 // ─── Credential store ────────────────────────────────────────────────────────
@@ -171,7 +172,7 @@ func discoverOIDC(ctx context.Context, client *http.Client, issuer string) (oidc
 		return oidcDiscovery{}, fmt.Errorf("OIDC discovery returned %d from %s", resp.StatusCode, endpoint)
 	}
 	var disc oidcDiscovery
-	if err := json.NewDecoder(resp.Body).Decode(&disc); err != nil {
+	if err := json.NewDecoder(bodycap.Reader(resp.Body, bodycap.OAuth)).Decode(&disc); err != nil {
 		return oidcDiscovery{}, fmt.Errorf("decode OIDC discovery: %w", err)
 	}
 	if disc.TokenEndpoint == "" {

@@ -179,6 +179,7 @@ func TestRefreshOAuthTokenSendsRefreshGrant(t *testing.T) {
 	client.httpClient = server.Client()
 	token, err := client.RefreshOAuthToken(context.Background(), Upstream{
 		Name:              "shortcut",
+		BaseURL:           server.URL + "/mcp",
 		OAuthTokenURL:     server.URL,
 		OAuthClientID:     "client-id",
 		OAuthClientSecret: "client-secret",
@@ -839,5 +840,84 @@ func TestResolverListAllSkipsServersWithUndecryptableCredentials(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Name != "good" {
 		t.Fatalf("ListAll = %+v, want only the server with usable credentials", got)
+	}
+}
+
+// The token refresh endpoint comes from upstream metadata: it may only be the
+// registered host or a public address. The canary is another listener on the
+// same machine, addressed as "localhost" while the upstream is 127.0.0.1.
+func TestRefreshOAuthTokenRefusesAnotherInternalHost(t *testing.T) {
+	var hits atomic.Int64
+	canary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"access_token":"x"}`))
+	}))
+	defer canary.Close()
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	defer upstream.Close()
+
+	_, err := NewHTTPClient().RefreshOAuthToken(context.Background(), Upstream{
+		Name:          "probe",
+		BaseURL:       upstream.URL,
+		OAuthTokenURL: strings.Replace(canary.URL, "127.0.0.1", "localhost", 1) + "/token",
+		OAuthClientID: "client-id",
+	}, "refresh-old")
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("canary got %d request(s), want 0", n)
+	}
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+}
+
+// Requests to the upstream follow redirects only within its own host: a
+// redirect elsewhere would carry the request (and custom auth headers) to a
+// host the admin never registered.
+func TestUpstreamRequestDoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	var hits atomic.Int64
+	canary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Logf("canary hit: %s %s X-Api-Key=%q", r.Method, r.URL.Path, r.Header.Get("X-Api-Key"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer canary.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, strings.Replace(canary.URL, "127.0.0.1", "localhost", 1)+"/mcp", http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+
+	client := NewHTTPClient()
+	for _, timeout := range []time.Duration{0, 5 * time.Second} {
+		_, err := client.ForwardEnvelope(context.Background(), Upstream{
+			Name: "probe", Mode: UpstreamModeHTTP, BaseURL: upstream.URL, Timeout: timeout,
+			AuthHeaders: []AuthHeader{{Name: "X-Api-Key", Value: "secret"}},
+		}, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
+		if n := hits.Load(); n != 0 {
+			t.Fatalf("timeout=%s: canary got %d request(s), want 0", timeout, n)
+		}
+		if err == nil || !strings.Contains(err.Error(), "another host") {
+			t.Fatalf("timeout=%s: want a refused redirect, got %v", timeout, err)
+		}
+	}
+}
+
+// No regression: a redirect within the upstream's own host is followed.
+func TestUpstreamRequestFollowsRedirectOnTheSameHost(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp/" {
+			http.Redirect(w, r, "/mcp/", http.StatusTemporaryRedirect)
+			return
+		}
+		var req Envelope
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeTestRPC(w, req.ID, map[string]any{"protocolVersion": MCPProtocolVersion2025, "capabilities": map[string]any{}}, nil)
+	}))
+	defer upstream.Close()
+
+	result, err := NewHTTPClient().ForwardEnvelope(context.Background(), Upstream{
+		Name: "probe", Mode: UpstreamModeHTTP, BaseURL: upstream.URL + "/mcp",
+	}, Envelope{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize"}, MCPProtocolVersion2025)
+	if err != nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("same-host redirect: status=%d err=%v", result.StatusCode, err)
 	}
 }

@@ -113,6 +113,37 @@ type AgentRecord struct {
 	// ids; grouping them under one record lets plan matching treat them as
 	// the same agent instead of requiring the exact same string everywhere.
 	AgentIDs []string
+	// Disabled is true when an admin turned the agent off. A disabled agent is
+	// refused on every identity that resolves to it (JWT, Claude Managed Agent
+	// binding, self-declared agent_id), not only on its atr_ keys. The zero
+	// value is enabled, so a lookup that doesn't know is unchanged.
+	Disabled bool
+}
+
+// ErrAgentDisabled is returned when the calling identity resolves to an agent
+// an admin has disabled.
+var ErrAgentDisabled = errors.New("agent is disabled")
+
+// refuseDisabledAgent returns ErrAgentDisabled when agentID resolves to a
+// disabled agent. An identity that resolves to no agent is handled as before
+// (rule matching, the default agent); only a known, disabled agent is refused.
+// The default-agent fallback is deliberately not consulted: disabling the
+// default agent must not refuse every unregistered caller.
+func (s *Service) refuseDisabledAgent(ctx context.Context, agentID string) error {
+	if s.agents == nil || agentID == "" {
+		return nil
+	}
+	rec, err := s.agents.GetByAgentID(ctx, agentID)
+	if err != nil || !rec.Disabled {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrAgentDisabled, agentID)
+}
+
+// RefuseDisabledAgent is refuseDisabledAgent for callers outside the service:
+// the MCP handler checks it before forwarding a method to the upstream as is.
+func (s *Service) RefuseDisabledAgent(ctx context.Context, agentID string) error {
+	return s.refuseDisabledAgent(ctx, agentID)
 }
 
 // EvaluatorClient is the minimal interface required by the invocation service
@@ -194,6 +225,11 @@ type invocationRepo interface {
 	Create(ctx context.Context, inv Invocation) error
 	UpdateResult(ctx context.Context, inv Invocation) error
 	UpdateResultFrom(ctx context.Context, inv Invocation, from Status) (bool, error)
+	// ClaimPlanStep reserves inv's plan step for inv, or returns an error
+	// wrapping ErrPlanStepTaken when another invocation holds it.
+	ClaimPlanStep(ctx context.Context, inv Invocation) error
+	// HighestClaimedPlanStep returns the highest step claimed for planID.
+	HighestClaimedPlanStep(ctx context.Context, planID string) (int, bool, error)
 	UpdateSummary(ctx context.Context, id string, summary string) error
 	Get(ctx context.Context, id string) (Invocation, error)
 	GetByIdempotencyKey(ctx context.Context, agentID, key string) (Invocation, error)
@@ -370,6 +406,10 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 	if req.Tool == "" {
 		return InvocationResponse{}, fmt.Errorf("tool is required")
 	}
+	// Refused before anything else, upstream resolution included.
+	if err := s.refuseDisabledAgent(ctx, auth.AgentIDFromContext(ctx)); err != nil {
+		return InvocationResponse{}, err
+	}
 	ctx, span := tracer.Start(ctx, "atryum.invocation", trace.WithAttributes(
 		attribute.String("atryum.server", req.Server),
 		attribute.String("atryum.tool", req.Tool),
@@ -468,7 +508,7 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 			planPayload["disposition"] = "plan_approved"
 			inv.Status = StatusExecuting
 			inv.Approval = newApproval("plan_approved", reason, confidence)
-			if err := s.commit(ctx, inv, s.invocations.UpdateResult,
+			err := s.commit(ctx, inv, s.claimPlanStep(s.invocations.UpdateResult),
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
 				Event{
 					InvocationID: inv.InvocationID,
@@ -479,22 +519,19 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 						"auto_approved": true, "auto_reason": reason, "plan_id": planID,
 					}),
 					CreatedAt: time.Now().UTC(),
-				}); err != nil {
+				})
+			if errors.Is(err, ErrPlanStepTaken) {
+				// Another call claimed this step after the order check: refuse
+				// this one; the upstream is not called.
+				return s.denyPlanStepProxied(ctx, inv, planPayload, planStepRanReason(*inv.PlanStepIndex), nil, now), nil
+			}
+			if err != nil {
 				return InvocationResponse{}, err
 			}
 			return s.finishExecution(ctx, inv, upstream, req)
 
 		case planGateDeny:
-			planPayload["disposition"] = "plan_denied"
-			completed := time.Now().UTC()
-			inv.Status = StatusDenied
-			inv.CompletedAt = &completed
-			inv.Approval = newApproval("plan_denied", reason, confidence)
-			inv.Error = deniedError("Tool call denied by the approved plan.", reason, nil)
-			s.commitOrLog(context.WithoutCancel(ctx), inv, s.invocations.UpdateResult,
-				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
-				Event{InvocationID: inv.InvocationID, EventType: "invocation.denied", Payload: mustJSON(map[string]any{"plan_id": planID, "reason": reason, "confidence": confidence}), CreatedAt: completed})
-			return s.toResponse(inv), nil
+			return s.denyPlanStepProxied(ctx, inv, planPayload, reason, confidence, now), nil
 
 		default: // planGateHuman: adherence unverifiable — straight to a human.
 			planPayload["disposition"] = "plan_escalated"
@@ -527,7 +564,16 @@ func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (Invo
 			ruleMatched = true
 			decision = policy.Decision{Disposition: policy.DispositionHuman, Reason: "rule lookup failed: " + err.Error()}
 		} else {
-			for _, rule := range matchRules(approvalRules, upstream.Name, req.Tool, agentRec.ID) {
+			// Rules matched only by a respelled name must not stand in for a
+			// denying default policy (see matchRules).
+			fallbackDenies := func() bool {
+				if s.policy == nil {
+					return false
+				}
+				d, err := s.policy.Evaluate(ctx, policy.CallContext{AgentID: agentID, Server: upstream.Name, Tool: req.Tool, Input: req.Input})
+				return err == nil && d.Disposition == policy.DispositionNever
+			}
+			for _, rule := range matchRules(approvalRules, upstream.Name, req.Tool, agentRec.ID, fallbackDenies) {
 				r := rule
 				ruleMatched = true
 				if r.ID != "" {
@@ -968,7 +1014,9 @@ func debugf(format string, args ...any) {
 	if !debugEnabled() {
 		return
 	}
-	log.Printf("[mcp] "+format, args...)
+	// The session context and tool inputs can hold a credential an agent
+	// passed earlier in the session; mask it in the whole line.
+	log.Print("[mcp] " + mcp.RedactSecretsForLog(fmt.Sprintf(format, args...)))
 }
 
 func debugEnabled() bool {
@@ -1472,7 +1520,9 @@ var ErrNotPending = errors.New("invocation is not pending approval")
 // with an optional reason. The decision is compare-and-set on the row, writes
 // its event and calls the event hook in one transaction, which is the
 // caller's when ctx carries one (store.WithTx). A call that is no longer
-// pending returns an error wrapping ErrNotPending.
+// pending returns an error wrapping ErrNotPending; approving a call held on a
+// plan step that another call has since run returns one wrapping
+// ErrPlanStepTaken, and records nothing.
 //
 // With the caller's transaction:
 //   - On any error, roll the transaction back. Committing after an error can
@@ -1516,7 +1566,9 @@ func (s *Service) resolvePending(ctx context.Context, invocationID string, appro
 		if message != "" {
 			approvedPayload["message"] = message
 		}
-		return s.commit(ctx, inv, s.updateFrom(StatusPendingApproval), Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(approvedPayload), CreatedAt: now})
+		// A call held on a plan step runs that step: it is claimed with the
+		// approval, and refused (ErrPlanStepTaken) when another call has run it.
+		return s.commit(ctx, inv, s.claimPlanStep(s.updateFrom(StatusPendingApproval)), Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(approvedPayload), CreatedAt: now})
 	}
 	inv.Status = StatusDenied
 	inv.CompletedAt = &now
@@ -1591,6 +1643,9 @@ func (s *Service) Submit(ctx context.Context, req ExternalSubmitRequest) (Invoca
 	}
 	if len([]rune(agentID)) > maxExternalSessionAgentIDChars {
 		return InvocationResponse{}, fmt.Errorf("agent_id is too long")
+	}
+	if err := s.refuseDisabledAgent(ctx, agentID); err != nil {
+		return InvocationResponse{}, err
 	}
 	// Upstream is always empty on this path (see below), which also keeps a
 	// key used for an Invoke from matching a Submit.
@@ -1745,10 +1800,17 @@ func (s *Service) decideSubmit(ctx context.Context, inv Invocation, req External
 			inv.Status = StatusApproved
 			inv.Approval = newApproval("plan_approved", reason, confidence)
 			planPayload["disposition"] = "plan_approved"
-			resp, _, err := s.recordDecision(ctx, inv,
+			resp, _, err := s.recordDecisionWith(ctx, inv, s.claimPlanStep(s.updateFrom(StatusReceived)),
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: now},
 				Event{InvocationID: inv.InvocationID, EventType: "invocation.approved", Payload: mustJSON(map[string]any{"plan_id": planID, "auto_approved": true, "auto_reason": reason}), CreatedAt: time.Now().UTC()})
-			return resp, err
+			if !errors.Is(err, ErrPlanStepTaken) {
+				return resp, err
+			}
+			// Another call claimed this step after the order check: refuse
+			// this one.
+			reason, confidence = planStepRanReason(*inv.PlanStepIndex), nil
+			planPayload["disposition_reason"] = reason
+			fallthrough
 
 		case planGateDeny:
 			completed := time.Now().UTC()
@@ -1793,7 +1855,7 @@ func (s *Service) decideSubmit(ctx context.Context, inv Invocation, req External
 				"error", err, "source", source, "tool", req.Tool)
 			audit = append(audit, ruleEvaluatedEvent(inv, "", "", policy.Decision{Disposition: policy.DispositionHuman, Reason: "rule lookup failed: " + err.Error()}, nil))
 		} else {
-			for _, rule := range matchRules(approvalRules, source, req.Tool, agentRec.ID) {
+			for _, rule := range matchRules(approvalRules, source, req.Tool, agentRec.ID, nil) { // no match: a person decides
 				r := rule
 				if r.ID != "" {
 					id := r.ID
@@ -2019,6 +2081,11 @@ var ErrInvalidTransition = errors.New("invalid execution status transition")
 // identity on the request does not match the agent the invocation belongs to.
 var ErrNotOwner = errors.New("invocation belongs to a different agent")
 
+// ErrNotExternal is returned by RecordExecution for an invocation Atryum
+// proxies itself (Invoke): only an external Submit takes a caller-reported
+// outcome, since a proxied call's result is the upstream's own reply.
+var ErrNotExternal = errors.New("invocation is not an external submit; its outcome cannot be reported")
+
 // requireStatus rejects an execution-status transition unless the invocation
 // is currently in one of the allowed states.
 func requireStatus(inv Invocation, target string, allowed ...Status) error {
@@ -2064,7 +2131,9 @@ func checkOwnership(ctx context.Context, inv Invocation) error {
 // has been approved (or, for cancelled, while it is still awaiting approval —
 // abandoning a pending call is always safe). Reporting the same terminal
 // status twice is an idempotent no-op so executors can retry safely; the
-// first recorded outcome wins and is never overwritten.
+// first recorded outcome wins and is never overwritten, even by a report
+// racing it (the loser gets ErrInvalidTransition). Only invocations made by
+// Submit accept reports: an Invoke the gateway proxied gets ErrNotExternal.
 func (s *Service) RecordExecution(ctx context.Context, invocationID string, update ExternalExecutionUpdate) (InvocationResponse, error) {
 	inv, err := s.invocations.Get(ctx, invocationID)
 	if err != nil {
@@ -2077,14 +2146,25 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 	if err := checkOwnership(ctx, inv); err != nil {
 		return InvocationResponse{}, err
 	}
+	// Only an external Submit (no upstream) takes a caller-reported outcome.
+	// A proxied Invoke's outcome is the upstream's reply, which Atryum
+	// records itself; a report from outside would forge it.
+	if inv.Upstream != "" {
+		return InvocationResponse{}, fmt.Errorf("invocation %s: %w", inv.InvocationID, ErrNotExternal)
+	}
 	now := time.Now().UTC()
+	// Every write below is a compare-and-set from the status read here, so a
+	// report that lost a race to another (or to a human decision) changes
+	// nothing and gets ErrInvalidTransition: a terminal record is never
+	// overwritten, and executing is never written over a finished call.
+	from := inv.Status
 	switch update.ExecutionStatus {
 	case "running":
 		if err := requireStatus(inv, "running", StatusApproved, StatusExecuting); err != nil {
 			return InvocationResponse{}, err
 		}
 		inv.Status = StatusExecuting
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.executing", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.executing", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 	case "completed":
@@ -2099,7 +2179,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		if len(update.Result) > 0 {
 			inv.Response = []byte(update.Result)
 		}
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.succeeded", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(nullableRaw(inv.Response)), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.succeeded", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(nullableRaw(inv.Response)), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 		s.completePlanAfterSuccessfulFinalAction(ctx, inv)
@@ -2119,7 +2199,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		} else {
 			inv.Error = mustJSON(map[string]any{"message": "tool execution failed"})
 		}
-		if err := s.commit(ctx, inv, s.invocations.UpdateResult, Event{InvocationID: inv.InvocationID, EventType: "invocation.failed", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
+		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.failed", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
 	case "cancelled":
@@ -2131,7 +2211,6 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 		if err := requireStatus(inv, "cancelled", StatusApproved, StatusExecuting, StatusPendingApproval); err != nil {
 			return InvocationResponse{}, err
 		}
-		from := inv.Status
 		inv.Status = StatusCancelled
 		inv.CompletedAt = &now
 		if len(update.Error) > 0 {
@@ -2143,8 +2222,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 			}
 			inv.Error = mustJSON(map[string]any{"content": []map[string]any{{"type": "text", "text": msg}}, "isError": true})
 		}
-		// From the status read, so a decision landing in between is not
-		// overwritten (and leaving pending_approval wakes its waiters).
+		// Leaving pending_approval through updateFrom also wakes its waiters.
 		if err := s.commit(ctx, inv, s.updateFrom(from), Event{InvocationID: inv.InvocationID, EventType: "invocation.cancelled", Payload: mustJSON(map[string]any{"upstream": inv.Upstream, "input": json.RawMessage(inv.Input), "arguments": json.RawMessage(inv.Input), "body": json.RawMessage(inv.Error), "external": true}), CreatedAt: now}); err != nil {
 			return InvocationResponse{}, err
 		}
@@ -2374,4 +2452,24 @@ func normalizedLimit(limit uint64, fallback uint64) uint64 {
 		return fallback
 	}
 	return limit
+}
+
+// denyPlanStepProxied records a proxied call the approved plan refuses, with
+// planPayload (the received event's payload) and reason.
+func (s *Service) denyPlanStepProxied(ctx context.Context, inv Invocation, planPayload map[string]any, reason string, conf *float64, received time.Time) InvocationResponse {
+	planID := ""
+	if inv.PlanID != nil {
+		planID = *inv.PlanID
+	}
+	planPayload["disposition"] = "plan_denied"
+	planPayload["disposition_reason"] = reason
+	completed := time.Now().UTC()
+	inv.Status = StatusDenied
+	inv.CompletedAt = &completed
+	inv.Approval = newApproval("plan_denied", reason, conf)
+	inv.Error = deniedError("Tool call denied by the approved plan.", reason, nil)
+	s.commitOrLog(context.WithoutCancel(ctx), inv, s.invocations.UpdateResult,
+		Event{InvocationID: inv.InvocationID, EventType: "invocation.received", Payload: mustJSON(planPayload), CreatedAt: received},
+		Event{InvocationID: inv.InvocationID, EventType: "invocation.denied", Payload: mustJSON(map[string]any{"plan_id": planID, "reason": reason, "confidence": conf}), CreatedAt: completed})
+	return s.toResponse(inv)
 }
