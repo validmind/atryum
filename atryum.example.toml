@@ -4,7 +4,11 @@ listen_addr = ":8080"
 # built on it: OAuth redirect_uri, the protected-resource metadata MCP clients
 # read, and the WWW-Authenticate challenge that points at it.
 # In local dev this should point at the Atryum API server, not the Vite UI.
-# In production/Kubernetes it should be the ingress URL.
+# In production/Kubernetes it should be the ingress URL. The value below is for
+# local dev only: change it (or remove it) anywhere else, or agents are told to
+# reach Atryum at http://localhost:8080. Agents should connect on this address;
+# one that reaches Atryum on another (an in-cluster service name, say) gets
+# metadata naming this one, which strict MCP clients may refuse.
 public_base_url = "http://localhost:8080"
 # Without public_base_url, those URLs take the scheme and Host of each request.
 # X-Forwarded-Proto and X-Forwarded-Host are believed only from these reverse
