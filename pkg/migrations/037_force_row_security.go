@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// migration036 forces row-level security on every tenant table, so a table's
+// migration037 forces row-level security on every tenant table, so a table's
 // owner is bound by the tenant policy like any other login (migration 034
 // only enabled it, which binds everyone but the owner). A superuser or a
 // BYPASSRLS role still skips it: Postgres has no way to bind those.
@@ -18,10 +18,10 @@ import (
 // app.migrating gains it nothing.
 //
 // A tenant table added later needs the same three statements.
-func migration036() Definition {
+func migration037() Definition {
 	return Definition{
-		Version: 36,
-		Name:    "036_force_row_security",
+		Version: 37,
+		Name:    "037_force_row_security",
 		Steps: []Step{Custom("force row-level security on tenant tables", func(tx *sql.Tx, usePostgres bool) error {
 			if !usePostgres {
 				return nil // SQLite has no row-level security
@@ -37,7 +37,7 @@ func migration036() Definition {
 }
 
 // forceRowSecurity forces row-level security on table and gives its owner the
-// migrate policy (see migration036). The table must already have row-level
+// migrate policy (see migration037). The table must already have row-level
 // security enabled and its tenant policy. Postgres only.
 func forceRowSecurity(tx *sql.Tx, table string) error {
 	var owner string
