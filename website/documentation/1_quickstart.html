@@ -55,6 +55,8 @@
 
         <p>The install script downloads the latest Atryum release and selects the correct binary for your operating system and CPU architecture. Supported platforms are <a href="https://www.kernel.org/">Linux</a> and <a href="https://www.apple.com/macos/">macOS</a>, each on <code>amd64</code> (<code>x86_64</code>) or <code>arm64</code> (<code>aarch64</code>).</p>
 
+        <p>Before it makes the binary executable, the script checks its SHA-256 against the <code>SHA256SUMS</code> file published with the release, using <code>sha256sum</code> or, on macOS, <code>shasum -a 256</code>. If the checksum is missing or doesn't match, the script stops with an error and deletes the download.</p>
+
         <p><a href="https://www.microsoft.com/windows/">Microsoft Windows</a> is not supported natively — use <a href="https://learn.microsoft.com/en-us/windows/wsl/">Windows Subsystem for Linux (WSL)</a> as a workaround. Alternatively, clone the <a href="https://github.com/validmind/atryum">repository</a> and run Atryum with <a href="https://www.docker.com/">Docker</a> — refer to the repository <a href="https://github.com/validmind/atryum/blob/main/README.md#running">README</a> for <a href="https://docs.docker.com/compose/">Docker Compose</a> setup.</p>
 
         <h3 id="set-up-atryum-test-server">Set up Atryum test server</h3>

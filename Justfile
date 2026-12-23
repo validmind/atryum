@@ -226,6 +226,19 @@ release-build tag:
           fi
         fi
 
+        # SHA256SUMS lets install_atryum.sh verify a binary before running it.
+        # Written last, from the final binaries, and checked straight away.
+        (
+          cd "$release_dir"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum atryum-* > SHA256SUMS
+            sha256sum -c --quiet SHA256SUMS
+          else
+            shasum -a 256 atryum-* > SHA256SUMS
+            shasum -a 256 -c --quiet SHA256SUMS
+          fi
+        )
+
 # Create or update a GitHub release from releases/<tag>/
 release-push tag:
         #!/usr/bin/env bash
@@ -244,6 +257,13 @@ release-push tag:
           echo "No release artifacts found in $release_dir. Run: just release-build {{tag}}"
           exit 1
         fi
+
+        # install_atryum.sh refuses a release without SHA256SUMS.
+        if [ ! -s "$release_dir/SHA256SUMS" ]; then
+          echo "No SHA256SUMS in $release_dir. Run: just release-build {{tag}}"
+          exit 1
+        fi
+        artifacts+=("$release_dir/SHA256SUMS")
 
         # The GitHub release tag must exist on origin and match the local tag,
         # or the published release would point at a different commit than the
