@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[server] trusted_login_hosts` (or `ATRYUM_TRUSTED_LOGIN_HOSTS`,
+  comma-separated) lists login (authorization server) hosts that OAuth
+  discovery, client registration and token requests may reach besides an MCP
+  server's own host. Use it when an internal MCP server signs people in on
+  another internal host (`mcp.internal` with `sso.internal`), which the
+  refusal of internal addresses below otherwise blocks with no workaround.
+  Each entry is `<mcp server host>=<login host>`, such as
+  `mcp.internal=sso.internal`: the login host is trusted only for requests
+  made for that MCP server, never for the others. Each side is a host name or
+  IP address, matched by name (case, trailing dot and IDN spelling don't
+  matter) on any port, whatever it resolves to. An entry without an MCP
+  server, a scheme, port, path or wildcard, or a cloud metadata address fails
+  startup; a name that resolves to the metadata address is still refused.
+  Under `WithPublicUpstreamsOnly` the list doesn't apply: every host must be
+  public.
+- Host names with non-ASCII letters now match in their ASCII (punycode) form,
+  for the registered upstream host as for a listed login host: an upstream
+  registered as `mcp.bücher.example` was refused on its own host, since
+  Go's HTTP client dials `mcp.xn--bcher-kva.example`.
+
 - Stored upstream credentials can be encrypted at rest. Set
   `ATRYUM_ENCRYPTION_KEY` (or `[server] encryption_key`) to a 32-byte base64 or
   hex key and auth tokens, env and header values, OAuth client secrets, and
@@ -22,8 +42,173 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature: it can't read the encrypted env and header values, and fails to list
   servers.
 
+### Changed
+
+- A tool result is no longer marked failed because its text contains "not
+  found". Only a JSON-RPC error, `isError: true` or an HTTP error status marks
+  a tool call failed. A server that reports errors only in plain text now shows
+  those calls as succeeded.
+
 ### Security
 
+- Disabling an agent now stops it however it connects. Before, only its `atr_`
+  API keys were refused: an IdP token, a self-declared agent ID or a Claude
+  Managed Agent bound to the agent kept making tool calls and submitting plans.
+  Invoke, Submit and SubmitPlan now refuse a disabled agent with `403`, and so
+  does the MCP proxy for the methods it forwards to the upstream as they are.
+- A key an admin issued for an agent they don't belong to stops working when
+  the admin is made a member, whether on the Users page or by their identity
+  provider at sign-in. Key resolution now checks that the key's creator is
+  still an admin or a member of the key's agent, which also covers a user
+  disable or member removal whose key revocation failed part-way. The check
+  applies only to users Atryum's own sign-in created: an embedding program
+  that writes `users` rows itself (such as Agent Authority) keeps its keys
+  working, and `agent_members` is not read for them.
+- Debug logs (`ATRYUM_MCP_DEBUG=1`) never print OAuth token replies. The
+  token exchange and refresh used to log the token endpoint's raw reply,
+  access and refresh tokens included; they now log the status, reply size,
+  token type, expiry, scope, which tokens came back, and the OAuth `error`
+  code of a failed reply. Other debug lines are masked on a best-effort
+  basis: every MCP debug line (and the OAuth discovery and registration
+  lines, and the AI evaluation line that logs a session's earlier tool
+  calls) masks values in common credential shapes: JSON fields, parameters
+  and `Header: value` lines named like a token, secret, password or API key,
+  and the value after `Bearer` or `Basic`, so an upstream error that echoes
+  a header back doesn't reach the log. Upstream URLs are logged without a
+  user-info password or secret-named query values (`api_key=`,
+  `X-Amz-Signature=`), and stdio arguments without the value of a
+  secret-named flag (`--api-key ...`, `--token=...`). Only the first 4 KB of
+  an upstream reply is read for a debug line. Debug output can still contain
+  tool inputs and outputs, so turn it on only while troubleshooting and treat
+  its logs as sensitive.
+- A stdio MCP server no longer gets Atryum's whole environment (pentest
+  finding GEM-ATR-06). Before, every stdio server process inherited Atryum's
+  environment, including the operator token, backend and Anthropic keys and
+  the database URL. Now it gets only a short list of host variables with no
+  credentials among them (`PATH`, `HOME`, `USER`, `TMPDIR`, the locale, CA
+  certificate and XDG directory variables, and their Windows equivalents),
+  plus the server's own `env`. To pass other host variables to one server, name
+  them in `ATRYUM_PASSTHROUGH_ENV` (any case) in that server's `env`; Atryum's own
+  settings (`ATRYUM_*`, `VM_*`, `ANTHROPIC_API_KEY`, `DATABASE_URL`) are always
+  refused: saving such a server returns 400 naming them, and such an
+  `[[upstreams]]` entry stops startup. Passthrough names that look like
+  credentials (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*`, `AWS_*`, ...) are
+  allowed but logged as a warning, by name only.
+  **Upgrading:** a stdio server that read a value, such as an API key, from a
+  variable set for Atryum now fails to start or authenticate. Set the value in
+  the server's `env`, or list the variable in `ATRYUM_PASSTHROUGH_ENV`, and
+  test the server. List names in full, separated by commas or spaces: a list
+  holding a wildcard, or a name with anything but letters, digits and
+  underscores (or starting with a digit), is refused.
+- `WithPublicUpstreamsOnly` lets an embedding program guard every connection
+  Atryum makes for an HTTP upstream. A program whose upstreams are registered
+  by people it doesn't trust with its network (a hosted service where each
+  customer's admin adds MCP servers by URL) could otherwise be made to call an
+  internal address and hand its reply to an agent (SSRF). With the option,
+  initialize, tools/list, tools/call, forwarded MCP methods, redirects, the
+  server test, and OAuth discovery, client registration and token exchange
+  and refresh reach only public addresses: the upstream's own host is not
+  trusted, and cloud metadata addresses (including Azure's `168.63.129.16`)
+  are always refused. Each address is
+  checked when the connection is dialed, so DNS rebinding can't get around
+  it, and these connections ignore HTTP proxy settings. A refused call fails
+  before connecting, with an error naming the host and the reason, not the
+  address it resolved to.
+  Stdio upstreams aren't covered. Without the option, nothing changes.
+
+- The container images run as a non-root user. The release image
+  (`Dockerfile.prod`) runs as UID/GID 65532 (`atryum`), the development image
+  (`Dockerfile`) as UID/GID 1000 (`node`). `/app` is owned by that user, so the
+  default SQLite database (`./atryum.db`) and the operator token beside it are
+  written as before.
+  **Upgrading:** if you mount a volume or host directory at `/app` (or wherever
+  `database_path` points) that an earlier, root-run image wrote to, make it
+  writable by the new user once before starting the new image, for example
+  `chown -R 65532:65532 <volume path>`, or Atryum fails to start (permission
+  denied on its database or operator token file). A bind-mounted
+  `atryum.toml` must be readable by UID 65532 (mode 0644, or owned by 65532).
+  On Kubernetes, `runAsUser: 65532` and `fsGroup: 65532` match the image. The
+  Kubernetes example (`examples/kubernetes`) now mounts its config Secret
+  with mode 0444 instead of 0400, so the image's user can read it.
+- Dependencies with known vulnerabilities that Atryum's code calls are
+  upgraded: `golang.org/x/net` v0.64.0, `golang.org/x/text` v0.44.0,
+  `go.opentelemetry.io/otel` (and `sdk`, `trace`, the OTLP trace exporters)
+  v1.47.0, `google.golang.org/grpc` v1.83.2. Binaries and images are built
+  with Go 1.27.5 (`go.mod` requires Go 1.27 and pins `toolchain go1.27.5`),
+  which carries the standard-library fixes. `govulncheck ./...` now reports no
+  called vulnerabilities and runs in CI on every Go change and weekly.
+  **Upgrading:** a program that imports Atryum as a Go module needs `go 1.27.0`
+  or later in its own `go.mod` once it moves to this version.
+- Rules on a tool or server name now hold against other spellings of that
+  name (pentest finding SON-ATR-04). A deny rule on `delete_file` also denies
+  `DELETE_FILE`, `Delete_File` and the full-width `ｄｅｌｅｔｅ＿ｆｉｌｅ`, instead of
+  the call reaching a later, looser rule. Names are compared after Unicode
+  compatibility normalization (NFKC), dropping invisible characters, and lower
+  case followed by full case folding, the same cleaning `args.*` conditions
+  get. A respelled name never makes a decision looser. In `pkg/policy`,
+  `Evaluate` tries the cleaned names in its cleaned passes and keeps the
+  stricter answer; there allow rules match only the name as sent, and a
+  notify rule matches a respelled name unless a stricter rule after it decides
+  the call, so a respelled call is still notified. In Atryum's approval rules,
+  `auto_deny` and `human_approval` rules match a respelled name, a
+  `human_approval` rule only when what would decide without it doesn't deny:
+  the next exactly matching rule, or, with none, the `always_deny` policy. An
+  `ai_evaluation` rule reached only by a respelled name sends the call to a
+  person instead of the model, under the same condition, and `auto_approve`
+  rules match only the name as sent. The upstream still receives, and the
+  invocation record still shows, the name as the agent sent it. New
+  `policy.Name` gives embedders the same cleaning for rules of their own.
+- The cleaning `args.*` conditions get now also folds case fully (`ß` and `ẞ`
+  are `ss`, `ς` is `σ`) and drops Unicode's other default-ignorable
+  characters: variation selectors and characters such as U+034F and U+3164.
+  Like the rest of the cleaning, it can only make a decision stricter.
+  `policy.Clean`, which trims judge explanations, drops those characters too.
+- OAuth discovery for an HTTP upstream no longer reaches internal addresses
+  that the upstream chose. An upstream could list an internal URL as its
+  authorization server, protected-resource metadata, registration endpoint
+  or token endpoint, and Atryum fetched it when the server was saved and on
+  **Connect** (blind SSRF). Now the registered upstream's host (by name, any
+  port) is trusted whatever it resolves to; any other host must resolve to a
+  public address. Loopback, private, link-local, unique-local, shared
+  (`100.64.0.0/10`), reserved, multicast and unspecified addresses are
+  refused (a NAT64 or 6to4 address is judged by the IPv4 address it carries),
+  and the cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, Azure's
+  `168.63.129.16`) are refused
+  always, even as the upstream's own host. The address is checked when the
+  connection is made, so DNS rebinding can't get around it. Discovery,
+  client registration and token exchange and refresh don't follow redirects,
+  and connect directly rather than through an HTTP proxy. Calls to the
+  upstream follow redirects only within its own host, and never from
+  `https` to `http`. **Connect** names the
+  refused host in its error. An authorization server on another internal
+  host than the upstream's is now refused, including a token URL set by hand,
+  unless it is listed in `[server] trusted_login_hosts` (see Added).
+- Errors from OAuth client registration and token exchange or refresh no
+  longer carry the remote server's reply. A registration or token endpoint on
+  an internal address of the registered host could otherwise be read back
+  through the **Connect** error (up to 400 bytes). Errors now show the HTTP
+  status and, when the reply is OAuth JSON, its `error` code (such as
+  `invalid_grant`); `error_description` and other text are left out. When
+  the endpoint can't be reached or answers with something that isn't HTTP,
+  the error says only that it couldn't reach the registration or token
+  endpoint. Set `ATRYUM_MCP_DEBUG=1` to log the reply on the server
+  (credentials masked; for a token reply, only its metadata).
+- Request bodies have a size limit. Before, Atryum read and decoded a request
+  body of any size, so one oversized MCP or API request could exhaust the
+  gateway's memory and take it down for every agent and reviewer. A body over
+  the limit is now refused with 413 before it is read into memory (on
+  `/mcp/{server}`, as a JSON-RPC error). The ceiling, which is also the limit
+  of the agent routes that carry tool arguments and results (`/mcp/{server}`,
+  `/api/v1/invocations`, `/api/v1/external/invocations`), defaults to 10 MiB
+  and is set with `[server] max_request_body_bytes` or
+  `ATRYUM_MAX_REQUEST_BODY_BYTES`. The operator, review and agent-management
+  API defaults to 1 MiB, set with `[server] max_api_request_body_bytes` or
+  `ATRYUM_MAX_API_REQUEST_BODY_BYTES`.
+  Approving or denying an invocation, approving, denying or revising a plan,
+  and creating a session still accept an empty body, but a body they can't
+  read now stops the request (413 over the limit, 400 if it isn't JSON)
+  instead of carrying on without it, for example approving without the
+  requested `create_rule`.
 - Only an admin can connect a Claude Managed Agent to an Atryum agent.
   Before, any signed-in member could create an agent with
   `claude_managed_agents` and, if the remote agent wasn't connected yet,
@@ -34,12 +219,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/agents/{id}` that adds, replaces or removes any gets 403 too;
   one that omits the field, or sends back the agent's current Claude Managed
   Agents, still works and leaves them as they are, with no call to Anthropic.
-- The admin UI's dependencies are patched. `react-router-dom` moves to 7.18
-  (open redirect and ReDoS advisories in 6.x), `axios` to 1.22, and the
-  build tooling (`vite` 6.4.6, `vitest` 4.1.12) and other transitive packages
-  to fixed versions. `npm audit --omit=dev` in `ui/` reports no high or
-  critical issues, and a new CI workflow fails a pull request that changes
-  `ui/package.json` or `ui/package-lock.json` if it does.
+- A Claude Managed Agents tool-use event replayed with its kind changed
+  (`agent.tool_use` vs `agent.custom_tool_use`) is now a conflict, like a
+  replay with a changed tool or input, and is ignored. Before, Atryum took it
+  as the same call and answered Claude with the other kind's confirmation
+  (`user.custom_tool_result` instead of `user.tool_confirmation`, or the
+  reverse). The decision itself was never affected. The reply always uses the
+  kind first recorded for the event; a call whose kind record is missing
+  (its kind write failed after the call was submitted) has nothing to compare
+  and is handled as before.
+- Deleting an agent that has Claude Managed Agents connected is admin-only
+  too, since it disconnects them. Where an embedding program's authorizer
+  lets members delete agents, a member's `DELETE /api/v1/agents/{id}` on such
+  an agent gets the same 403, before anything is changed. Agents with none
+  connected are unchanged.
+- A Claude Managed Agent's binding now decides which Atryum agent its calls
+  belong to, ahead of any agent's aliases (`agent_ids`). Before, an alias on
+  a bound Claude agent ID won, and the API's conflict checks, which run before
+  the write, could let a member add such an alias while an admin's connect
+  was in progress. The startup warning for an identity that is one agent's
+  alias and another's binding now says the calls go to the bound agent.
+- Creating an agent is admin-only (pentest finding GEM-ATR-01). Creating
+  one sets the charter its calls are judged against, the runtime agent IDs it
+  answers to and whether it is enabled, and makes the creator its owner, who
+  can issue its API keys; any signed-in member could do all of that. Now
+  `POST /api/v1/agents` checks the new `authz.ActionAgentCreate` before it
+  reads the request, and `authz.Default` grants it to admins only, so a
+  member gets 403 and nothing is written. Admins, no-auth deployments and the
+  operator token are unchanged. Agents members created before keep their
+  owners, and those owners can still issue and revoke keys for them; review
+  them on the **Agents** page. The console hides **New Agent** and **Sync from ValidMind** (also admin-only) from members,
+  and `atryum setup claude` and `atryum agent create` tell a member to have an
+  admin create the agent and add them, then pick it with `--agent`. Embedding
+  programs with their own authorizer (`atryum.WithAuthorizer`) decide
+  `ActionAgentCreate` themselves: one that delegates to `authz.Default` gets
+  admin-only creation, and one that allows actions it doesn't know about
+  lets members keep creating agents.
+- Replies from servers Atryum calls are size-capped: 10 MiB for MCP results
+  (HTTP and stdio), LLM judge replies and ValidMind backend replies, 1 MiB for
+  OAuth metadata, client registration and token replies. A reply over its cap
+  fails that call instead of being read into memory whole.
+- Atryum keeps only the first 64 KiB of a stdio server's stderr. Before, a
+  server writing hundreds of MiB to stderr grew Atryum's memory by as much and
+  put all of it into the call's error message. The rest is dropped, the message
+  ends with `…[stderr truncated]`, and the server can keep writing.
+- On stdio, Atryum takes only the reply whose id matches the request it sent;
+  replies for other ids are skipped.
+- An agent's poll of its own approved plan's status no longer gets past an
+  auto-deny rule. The poll used to be approved before invocation rules were
+  checked; now a matching auto-deny rule denies it like any other call.
+- The status-poll shortcut (which approves a poll of the agent's own plan
+  without asking the adherence judge) accepts a much narrower command, and
+  sends everything else to the judge as before:
+  - argv-style commands are checked one element at a time, and each element
+    must be a plain word with no quotes, spaces, `$` or other shell syntax;
+  - shell commands may use only plain words, single quotes, and double quotes
+    with `$NAME` (in header values only); backslashes, globs, `~`, `${...}`
+    and unterminated quotes are refused;
+  - curl headers must be `Name: value` (no `@file`);
+  - curl's verbose flag (`-v`, `--verbose`) is refused, as are `--trace*`,
+    `-i`/`--include` and `-w`/`--write-out`;
+  - a trailing `| jq` may only select fields (`.status`, `.actions[0].tool`),
+    with `-r`/`-c`/`-M` at most: no builtins such as `env` or
+    `input_filename`, no `$ENV`, `@sh` formats, `-n`, `-R`, `-f`,
+    `--rawfile`, `--slurpfile` or file arguments.
+- `PATCH /api/v1/external/invocations/{id}` records one outcome per
+  invocation. Two reports sent at the same moment could both be written, so
+  the second overwrote a finished invocation's status, result and completion
+  time, or moved it back to `executing`, leaving contradictory events in the
+  audit log. Now each report is written only if the invocation is still in
+  the status it was read in: the loser gets `409 Conflict` and changes
+  nothing. Repeating the recorded outcome still returns `200`. The endpoint
+  also accepted reports for calls the gateway proxied itself (`/mcp/{server}`
+  or `POST /api/v1/invocations`), so an agent could report a result for its
+  own call that the upstream never returned. Those now get `403 Forbidden`;
+  only invocations created by `POST /api/v1/external/invocations` accept
+  reports.
+- Agent-facing and unauthenticated endpoints no longer return raw database
+  errors (such as `sql: no rows in result set`). An unknown record now
+  answers 404 `not found` and any other store failure 500 `internal error`,
+  with the detail written to Atryum's log instead. This covers the external
+  plan endpoints (`/api/v1/external/plans/...`, where a path such as
+  `{id}/events` is answered like an unknown plan), the external invocation
+  and session endpoints, `/api/v1/invocations`, `/api/v1/agent/rules`, the
+  `/agent_ids`, `/invocations/` and `/models/` machine-key endpoints, and the
+  JSON-RPC errors of MCP `tools/list`, `tools/call` and the Atryum plan and
+  rules tools. Validation messages (a missing goal or tool name) still
+  reach the caller as before. The upstream OAuth callback
+  (`/api/v1/mcp/oauth/callback`) shows a generic page on failure (404 for an
+  unknown or expired sign-in, 500 for a store failure, 400 otherwise); the
+  console still shows why a connect failed on the server.
+- The operator sign-in cookie is `Secure` whenever the browser reaches
+  Atryum over HTTPS: a TLS connection, a proxy's `X-Forwarded-Proto: https`
+  (now also its first entry when a chain of proxies sends a list), or an
+  `https://` `[server] public_base_url`. The last covers a proxy that
+  terminates TLS and forwards plain HTTP without `X-Forwarded-Proto`, which
+  left the cookie without `Secure` before. It stays `HttpOnly` and
+  `SameSite=Strict`. With plain HTTP and no `https://` `public_base_url`
+  (local development on `http://localhost`) the cookie is not `Secure`, as
+  before. If you set an `https://` `public_base_url` but sign in over plain
+  HTTP on another host name, the browser drops the cookie: sign in through
+  the public URL.
+- Demo Keycloak: no default admin password (set `KEYCLOAK_ADMIN_PASSWORD`;
+  `just up` generates one), anonymous Dynamic Client Registration closed
+  unless `KEYCLOAK_ALLOW_ANONYMOUS_DCR=true`, and the `atryum_admin` claim now
+  comes from the `atryum-admin` realm role (demo user `admin`); set
+  `admin_claim_value = "atryum-admin"`.
 
 ### Fixed
 

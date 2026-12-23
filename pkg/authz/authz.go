@@ -3,7 +3,8 @@
 // handlers ask about, and the Authorizer interface that answers them.
 //
 // The stock atryum binary uses Default, a flat model: admins may do anything,
-// members may read and issue keys for agents they belong to. Embedding
+// members may read and issue keys for agents they belong to but not create
+// agents. Embedding
 // programs (see pkg/atryum.WithAuthorizer) can replace it with richer
 // roles, groups or external policy without forking the handlers.
 package authz
@@ -57,6 +58,10 @@ const (
 	// ActionAdmin gates every operator endpoint that has no finer-grained
 	// action yet (servers, rules, settings, users, ...).
 	ActionAdmin Action = "admin"
+	// ActionAgentCreate is creating an agent: naming it, setting its charter,
+	// runtime agent IDs, tags and enabled state, and becoming its owner, who
+	// can then issue its keys. Default grants it to admins only.
+	ActionAgentCreate Action = "agent:create"
 	// ActionAgentRead is viewing one agent and its members/keys metadata.
 	ActionAgentRead Action = "agent:read"
 	// ActionAgentKeysManage is issuing and revoking API keys for an agent.
@@ -85,8 +90,9 @@ type MembershipChecker interface {
 	IsMember(ctx context.Context, agentID, userID string) (bool, error)
 }
 
-// Default is the open-core policy: admins may do anything; members may read
-// agents they belong to and manage keys on them. Everything else is denied.
+// Default is the open-core policy: admins may do anything, including create
+// agents; members may read agents they belong to and manage keys on them.
+// Everything else is denied.
 type Default struct {
 	Members MembershipChecker
 }

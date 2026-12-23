@@ -9,6 +9,8 @@ This example deploys:
 - a Service and Ingress for Atryum
 - the `atryum.toml` config mounted from a Kubernetes Secret
 
+The Atryum image runs as a non-root user, UID 65532 (on OpenShift, the UID the namespace assigns), so the Secret is mounted with mode `0444` for that user to read it. On plain Kubernetes you can tighten it to `0440` by adding `fsGroup: 65532` to the pod's `securityContext`; OpenShift's restricted policy rejects a fixed `fsGroup`, so the example leaves it out.
+
 ## Files
 
 - `atryum-openshift.yaml` — full stack example with Atryum, PostgreSQL, PVC, Service, and Ingress
