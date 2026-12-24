@@ -2,8 +2,14 @@ package atryum
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 
@@ -98,6 +104,51 @@ func TestAgentValidatorRefusesHTTPIssuers(t *testing.T) {
 		var ve *auth.ValidationError
 		if !errors.As(err, &ve) || ve.Description != "cannot resolve issuer" {
 			t.Errorf("%s: err = %v, want the resolver refusal", name, err)
+		}
+	}
+}
+
+// Main fetches a resolved issuer's keys under the upstreams' address rule:
+// with WithPublicUpstreamsOnly a JWKS URL on loopback is never requested;
+// without it, the JWKS URL's own host is trusted (an internal IdP).
+// (Shortcut story 20404.)
+func TestAgentValidatorFetchesResolvedKeysUnderTheUpstreamRule(t *testing.T) {
+	var hits atomic.Int64
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer jwks.Close()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": "https://idp.bank", "aud": "aa", "exp": time.Now().Add(time.Minute).Unix()})
+	tok.Header["kid"] = "k1"
+	token, err := tok.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := WithIssuerResolver(func(context.Context, string) (AuthConfig, bool, error) {
+		return AuthConfig{Enabled: true, Issuer: "https://idp.bank", Audience: "aa", JWKSURL: jwks.URL + "/jwks"}, true, nil
+	})
+	for name, tc := range map[string]struct {
+		opts     []Option
+		wantHits int64
+	}{
+		"public upstreams only": {opts: []Option{resolver, WithPublicUpstreamsOnly()}, wantHits: 0},
+		"default":               {opts: []Option{resolver}, wantHits: 1},
+	} {
+		hits.Store(0)
+		v, err := agentValidator(config.Config{}, buildOptions(tc.opts))
+		if err != nil {
+			t.Fatalf("%s: agentValidator: %v", name, err)
+		}
+		if _, err := v.Validate(context.Background(), token); err == nil {
+			t.Errorf("%s: token with an unknown kid accepted", name)
+		}
+		if hits.Load() != tc.wantHits {
+			t.Errorf("%s: JWKS requested %d time(s), want %d", name, hits.Load(), tc.wantHits)
 		}
 	}
 }

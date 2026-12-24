@@ -7,12 +7,13 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/validmind/atryum/internal/bodycap"
 )
 
 // jwk is a minimal JWK as defined in RFC 7517. We only need RSA public-key
@@ -92,7 +93,7 @@ func (c *keyCache) refresh(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
 	if err != nil {
 		return fmt.Errorf("jwks read: %w", err)
 	}
