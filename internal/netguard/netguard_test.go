@@ -3,6 +3,7 @@ package netguard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -484,5 +485,93 @@ func TestPublicOnlyIgnoresTrustedLoginHosts(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("listed login host got %d request(s) under PublicOnly, want 0", hits.Load())
+	}
+}
+
+// Every cloud metadata and credential endpoint is refused under every rule:
+// as a public-only address, as the registered host, as a listed login host
+// and as a name resolving to it, in each spelling of the address. (Shortcut
+// story 20365.)
+var metadataEndpoints = []string{
+	"169.254.169.254",    // instance metadata (AWS, GCP, Azure, Oracle, ...)
+	"fd00:ec2::254",      // AWS IPv6
+	"169.254.170.2",      // AWS ECS task credentials
+	"169.254.170.23",     // AWS EKS Pod Identity
+	"fd00:ec2::23",       // AWS EKS Pod Identity IPv6
+	"fd20:ce::254",       // GCP IPv6
+	"168.63.129.16",      // Azure WireServer
+	"100.100.100.200",    // Alibaba Cloud
+	"192.0.0.192",        // Oracle Cloud
+	"fd00:c1::a9fe:a9fe", // Oracle Cloud IPv6
+}
+
+// spellings is ip and, for an IPv4 address, the IPv6 forms that carry it:
+// IPv4-mapped, NAT64 (well-known and local-use) and 6to4.
+func spellings(ip string) []string {
+	v4 := net.ParseIP(ip).To4()
+	if v4 == nil {
+		return []string{ip}
+	}
+	hex := fmt.Sprintf("%02x%02x:%02x%02x", v4[0], v4[1], v4[2], v4[3])
+	return []string{ip, "::ffff:" + ip, "64:ff9b::" + hex, "64:ff9b:1::" + hex, "2002:" + hex + "::1"}
+}
+
+func TestMetadataAddressesAreRefusedEverywhere(t *testing.T) {
+	for _, addr := range metadataEndpoints {
+		for _, s := range spellings(addr) {
+			ip := net.ParseIP(s)
+			for _, trusted := range []bool{false, true} {
+				if reason := refusal(ip, trusted); !strings.HasPrefix(reason, "cloud metadata address") {
+					t.Errorf("refusal(%s, trusted=%t) = %q, want a cloud metadata refusal", s, trusted, reason)
+				}
+			}
+			host := s
+			if strings.Contains(s, ":") {
+				host = "[" + s + "]"
+			}
+			if _, err := ParseHosts("mcp.example=" + host); err == nil || !strings.Contains(err.Error(), "cloud metadata address") {
+				t.Errorf("ParseHosts(mcp.example=%s): want a metadata error, got %v", host, err)
+			}
+			u := "http://" + host + "/latest/meta-data/"
+			clients := map[string]*http.Client{
+				"registered host": Client(HostOf(u), 5*time.Second),
+				"public only":     PublicOnly.Client(HostOf(u), 5*time.Second),
+				"public upstream": {Transport: PublicOnly.UpstreamTransport()},
+			}
+			for name, c := range clients {
+				dials := withFakeNet(t, nil, nil)
+				_, err := c.Get(u)
+				var refused *RefusedError
+				if !errors.As(err, &refused) || !strings.HasPrefix(refused.Reason, "cloud metadata address") || dials.Load() != 0 {
+					t.Errorf("%s, %s: want a metadata refusal and no dial, got %v (%d dials)", name, s, err, dials.Load())
+				}
+			}
+		}
+		// A name that resolves to it: as the registered host, as a listed
+		// login host, and under PublicOnly.
+		dials := withFakeNet(t, map[string]string{"mcp.internal.example-bank.com": addr, "sso.internal.example-bank.com": addr}, nil)
+		listHosts(t, "mcp.internal.example-bank.com=sso.internal.example-bank.com")
+		for name, get := range map[string]func() error{
+			"registered name": func() error {
+				_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get("http://mcp.internal.example-bank.com/x")
+				return err
+			},
+			"listed login host": func() error {
+				_, err := Client("mcp.internal.example-bank.com", 5*time.Second).Get("http://sso.internal.example-bank.com/x")
+				return err
+			},
+			"public only name": func() error {
+				_, err := PublicOnly.Client("mcp.internal.example-bank.com", 5*time.Second).Get("http://mcp.internal.example-bank.com/x")
+				return err
+			},
+		} {
+			var refused *RefusedError
+			if err := get(); !errors.As(err, &refused) || refused.Reason != "cloud metadata address" {
+				t.Errorf("%s resolving to %s: want a metadata refusal, got %v", name, addr, err)
+			}
+		}
+		if dials.Load() != 0 {
+			t.Errorf("%s: dialed %d time(s), want 0", addr, dials.Load())
+		}
 	}
 }

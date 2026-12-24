@@ -155,7 +155,7 @@ For agent setup, refer to [Connect agents](2_connect-agents.md#connect-other-cod
 To find the authorization server, register a client and get tokens, Atryum follows the URLs that the MCP server publishes. It trusts the host in the **Base URL** you entered, and any login host listed for that server in `trusted_login_hosts`, on any port, even when it's an internal address. Every other host must resolve to a public address:
 
 - Atryum doesn't connect to a URL on another host that resolves to a loopback, private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local, shared (`100.64.0.0/10`), reserved, multicast or unspecified address. A NAT64 or 6to4 address counts as the IPv4 address it carries.
-- Atryum never connects to the cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, and Azure's `168.63.129.16`), even as the server's own host or a listed login host.
+- Atryum never connects to a cloud metadata or credential address, even as the server's own host or a listed login host: `169.254.169.254` (instance metadata on AWS, Google Cloud, Azure, Oracle Cloud and most others), AWS's `fd00:ec2::254`, `169.254.170.2` (ECS task credentials), `169.254.170.23` and `fd00:ec2::23` (EKS Pod Identity), Google Cloud's `fd20:ce::254`, Azure's `168.63.129.16` (WireServer), Alibaba Cloud's `100.100.100.200`, and Oracle Cloud's `192.0.0.192` and `fd00:c1::a9fe:a9fe`.
 - During discovery, client registration and token requests, Atryum doesn't follow redirects. Calls to the MCP server follow redirects only within the server's own host, and never from `https` to `http`.
 - These requests connect directly, not through an HTTP proxy.
 
