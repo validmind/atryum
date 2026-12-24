@@ -8,8 +8,9 @@
 // to, because internal MCP servers are legitimate, and so are the login
 // (authorization server) hosts the deployment lists for that server ([server]
 // trusted_login_hosts), for a login server on another internal host. Any
-// other host must resolve to a public address. The cloud metadata address is
-// refused even when it is the registered host or a listed one. The check runs when the connection is
+// other host must resolve to a public address. The cloud metadata and
+// credential addresses (metadataAddresses) are refused even when one is the
+// registered host or a listed one. The check runs when the connection is
 // dialed, on the exact IP being dialed, so a DNS answer that changes between
 // a check and the connection (DNS rebinding) can't get around it.
 //
@@ -363,10 +364,12 @@ func (g guard) dial(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 var (
-	// Cloud metadata, and Azure's WireServer (168.63.129.16), which hands out
-	// VM configuration and is reachable from any Azure VM. Refused even for
-	// a trusted host.
-	metadataIPs = []net.IP{net.ParseIP("169.254.169.254"), net.ParseIP("fd00:ec2::254"), net.ParseIP("168.63.129.16")}
+	// metadataIPs are the cloud metadata and credential endpoints:
+	// each hands out instance configuration or a role's credentials to
+	// whatever on the machine asks. They are refused under every rule, even
+	// as the registered host or a listed login host, and in every spelling
+	// (IPv4-mapped, NAT64, 6to4).
+	metadataIPs = parseIPs(metadataAddresses)
 	cgnat       = mustCIDR("100.64.0.0/10")
 	thisNetwork = mustCIDR("0.0.0.0/8")
 	reserved    = []*net.IPNet{
@@ -380,6 +383,31 @@ var (
 	nat64Local = mustCIDR("64:ff9b:1::/48")
 	sixToFour  = mustCIDR("2002::/16")
 )
+
+// metadataAddresses lists the cloud metadata and credential endpoints the
+// guard never connects to, whatever the rule.
+var metadataAddresses = []string{
+	"169.254.169.254",    // instance metadata: AWS, GCP, Azure, Oracle and most other clouds
+	"fd00:ec2::254",      // AWS instance metadata over IPv6
+	"169.254.170.2",      // AWS ECS task metadata and credentials
+	"169.254.170.23",     // AWS EKS Pod Identity credentials
+	"fd00:ec2::23",       // AWS EKS Pod Identity credentials over IPv6
+	"fd20:ce::254",       // GCP metadata over IPv6
+	"168.63.129.16",      // Azure WireServer (VM configuration)
+	"100.100.100.200",    // Alibaba Cloud metadata
+	"192.0.0.192",        // Oracle Cloud metadata (older instances)
+	"fd00:c1::a9fe:a9fe", // Oracle Cloud metadata over IPv6
+}
+
+func parseIPs(list []string) []net.IP {
+	ips := make([]net.IP, len(list))
+	for i, s := range list {
+		if ips[i] = net.ParseIP(s); ips[i] == nil {
+			panic("netguard: bad address " + s)
+		}
+	}
+	return ips
+}
 
 func mustCIDR(s string) *net.IPNet {
 	_, n, err := net.ParseCIDR(s)

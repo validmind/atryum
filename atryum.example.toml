@@ -49,7 +49,7 @@ log_level = "info"
 # Each entry is "<mcp server host>=<login host>": the login host is trusted
 # only for that MCP server, by name, on any port, whatever it resolves to.
 # Host names or IP addresses alone: no scheme, port, path or wildcard, and
-# never a cloud metadata address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated)
+# never a cloud metadata or credential address. ATRYUM_TRUSTED_LOGIN_HOSTS (comma-separated)
 # overrides it.
 # trusted_login_hosts = ["mcp.internal.example.com=sso.internal.example.com"]
 
