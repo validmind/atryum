@@ -6,13 +6,17 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/validmind/atryum/internal/bodycap"
+	"github.com/validmind/atryum/internal/netguard"
 )
 
 // jwk is a minimal JWK as defined in RFC 7517. We only need RSA public-key
@@ -37,6 +41,8 @@ type keyCache struct {
 	url    string
 	client *http.Client
 	ttl    time.Duration
+	// issuer is only used to say whose keys a failed fetch was for.
+	issuer string
 
 	mu        sync.RWMutex
 	keys      map[string]*rsa.PublicKey
@@ -64,6 +70,13 @@ func (c *keyCache) Get(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 		return key, nil
 	}
 	if err := c.refresh(ctx); err != nil {
+		// The caller only learns "invalid token"; the operator needs the
+		// reason (a refused address, a redirect, a too-large reply).
+		slog.Warn("jwks fetch failed",
+			"issuer_host", netguard.HostOf(c.issuer),
+			"jwks_host", netguard.HostOf(c.url),
+			"reason", jwksFailureReason(err),
+			"cached_key_used", ok)
 		// If the cached key is still usable, fall back to it rather than
 		// failing every request when the IdP is briefly unreachable.
 		if ok {
@@ -90,9 +103,9 @@ func (c *keyCache) refresh(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
+		return &jwksStatusError{code: resp.StatusCode}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
 	if err != nil {
 		return fmt.Errorf("jwks read: %w", err)
 	}
@@ -116,6 +129,42 @@ func (c *keyCache) refresh(ctx context.Context) error {
 	c.fetchedAt = time.Now()
 	c.mu.Unlock()
 	return nil
+}
+
+// jwksStatusError is a JWKS reply other than 200. A 3xx means a redirect
+// the client didn't follow.
+type jwksStatusError struct{ code int }
+
+func (e *jwksStatusError) Error() string { return fmt.Sprintf("jwks fetch: status %d", e.code) }
+
+// jwksFailureReason says why a JWKS fetch failed, for the log: never the
+// URL's path or query, nor key material.
+func jwksFailureReason(err error) string {
+	var refused *netguard.RefusedError
+	var status *jwksStatusError
+	var syntax *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &refused):
+		reason, _, _ := strings.Cut(refused.Reason, " (embedded in ")
+		return "refused address: " + reason
+	case errors.As(err, &status) && status.code >= 300 && status.code < 400:
+		return fmt.Sprintf("redirect not followed: HTTP status %d", status.code)
+	case errors.As(err, &status):
+		return fmt.Sprintf("HTTP status %d", status.code)
+	case errors.Is(err, bodycap.ErrTooLarge):
+		return "reply too large"
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+		return "timed out or canceled"
+	case errors.As(err, &syntax) || errors.As(err, &typeErr):
+		return "reply is not a JSON key set"
+	default:
+		var netErr interface{ Timeout() bool }
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return "timed out"
+		}
+		return "connection failed"
+	}
 }
 
 func rsaPublicKeyFromJWK(k jwk) (*rsa.PublicKey, error) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"slices"
@@ -16,6 +15,8 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 
+	"github.com/validmind/atryum/internal/bodycap"
+	"github.com/validmind/atryum/internal/netguard"
 	"github.com/validmind/atryum/pkg/tenant"
 )
 
@@ -26,8 +27,11 @@ type Validator struct {
 	resolve IssuerResolver
 	caches  map[string]*keyCache // by issuer; by tenant, issuer and JWKS URL for resolved issuers
 	client  *http.Client
-	mu      sync.Mutex
-	now     func() time.Time
+	// resolvedNetwork is the rule a resolved issuer's JWKS URL is fetched
+	// under (WithResolvedIssuerNetwork).
+	resolvedNetwork netguard.Rule
+	mu              sync.Mutex
+	now             func() time.Time
 }
 
 // Identity is the authenticated agent behind a runtime request. It comes from
@@ -126,6 +130,23 @@ func (v *Validator) WithIssuerResolver(resolve IssuerResolver) *Validator {
 		v = newValidator(nil, nil)
 	}
 	v.resolve = resolve
+	return v
+}
+
+// WithResolvedIssuerNetwork sets which addresses a resolved issuer's JWKS URL
+// may reach. The resolver's issuers are registered while Atryum runs, often
+// by people the deployment doesn't trust with its network, so their keys
+// are fetched through netguard like an upstream's OAuth URLs: under
+// netguard.RegisteredHost (the default) the JWKS URL's own host is trusted
+// on any address but the cloud metadata and credential ones, and under
+// netguard.PublicOnly only public addresses are reached. Either way no
+// redirect is followed, no proxy is used, and the reply is capped at
+// bodycap.OAuth. Keys for the static [[auth]] issuers, which the operator
+// configured, are fetched as before.
+func (v *Validator) WithResolvedIssuerNetwork(r netguard.Rule) *Validator {
+	if v != nil {
+		v.resolvedNetwork = r
+	}
 	return v
 }
 
@@ -308,12 +329,12 @@ func (v *Validator) verify(ctx context.Context, bearer string) (jwt.MapClaims, C
 	}
 	iss, _ := claims["iss"].(string)
 	iss = strings.TrimRight(strings.TrimSpace(iss), "/")
-	cfg, cacheKey, verr := v.configFor(ctx, iss, claims["aud"])
+	cfg, cacheKey, resolved, verr := v.configFor(ctx, iss, claims["aud"])
 	if verr != nil {
 		return nil, Config{}, verr
 	}
 
-	cache, err := v.cacheFor(ctx, cfg, cacheKey)
+	cache, err := v.cacheFor(ctx, cfg, cacheKey, resolved)
 	if err != nil {
 		return nil, Config{}, &ValidationError{Result: ResultInvalid, Description: "cannot fetch signing keys"}
 	}
@@ -354,32 +375,33 @@ func (v *Validator) verify(ctx context.Context, bearer string) (jwt.MapClaims, C
 }
 
 // configFor finds the config for a token's issuer and audience: a static
-// one, else (for an issuer no static config names) the resolver's. It also
-// returns the key its signing keys are cached under. A resolved issuer's
+// one, else (for an issuer no static config names) the resolver's, which it
+// reports as resolved. It also returns the key its signing keys are cached
+// under. A resolved issuer's
 // keys are cached per tenant, so one tenant's issuer config is never used
 // for another's tokens, and per JWKS URL, so a changed URL takes effect.
-func (v *Validator) configFor(ctx context.Context, iss string, aud any) (Config, string, *ValidationError) {
+func (v *Validator) configFor(ctx context.Context, iss string, aud any) (cfg Config, cacheKey string, resolved bool, verr *ValidationError) {
 	notAllowed := &ValidationError{Result: ResultInvalid, Description: "issuer/audience not allowed"}
 	if cfg, ok := v.matchConfig(iss, aud); ok {
-		return cfg, cfg.Issuer, nil
+		return cfg, cfg.Issuer, false, nil
 	}
 	if v.resolve == nil || iss == "" {
-		return Config{}, "", notAllowed
+		return Config{}, "", false, notAllowed
 	}
 	if _, static := v.ConfigForIssuer(iss); static {
-		return Config{}, "", notAllowed
+		return Config{}, "", false, notAllowed
 	}
 	cfg, ok, err := v.resolve(ctx, iss)
 	if err != nil {
 		log.Printf("[auth] resolve issuer %q: %v", iss, err)
-		return Config{}, "", &ValidationError{Result: ResultInvalid, Description: "cannot resolve issuer"}
+		return Config{}, "", false, &ValidationError{Result: ResultInvalid, Description: "cannot resolve issuer"}
 	}
 	cfg = cfg.Normalized()
 	if !ok || !cfg.Enabled || cfg.Issuer != iss || cfg.Audience == "" || cfg.JWKSURL == "" || !audienceMatches(aud, cfg.Audience) {
-		return Config{}, "", notAllowed
+		return Config{}, "", false, notAllowed
 	}
 	cfg.AdminEnabled = false // agent tokens only: operator login stays on [[auth]]
-	return cfg, tenant.From(ctx) + "\x00" + cfg.Issuer + "\x00" + cfg.JWKSURL, nil
+	return cfg, tenant.From(ctx) + "\x00" + cfg.Issuer + "\x00" + cfg.JWKSURL, true, nil
 }
 
 func (v *Validator) matchConfig(issuer string, audienceClaim any) (Config, bool) {
@@ -409,7 +431,9 @@ func audienceMatches(claim any, audience string) bool {
 	return false
 }
 
-func (v *Validator) cacheFor(ctx context.Context, cfg Config, key string) (*keyCache, error) {
+// cacheFor returns the key cache for cfg, made on first use. A resolved
+// issuer's keys are fetched through netguard under v.resolvedNetwork.
+func (v *Validator) cacheFor(ctx context.Context, cfg Config, key string, resolved bool) (*keyCache, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if c, ok := v.caches[key]; ok {
@@ -423,7 +447,12 @@ func (v *Validator) cacheFor(ctx context.Context, cfg Config, key string) (*keyC
 		}
 		jwksURL = discovered
 	}
-	c := newKeyCache(jwksURL, v.client, 10*time.Minute)
+	client := v.client
+	if resolved {
+		client = v.resolvedNetwork.Client(netguard.HostOf(jwksURL), 10*time.Second)
+	}
+	c := newKeyCache(jwksURL, client, 10*time.Minute)
+	c.issuer = cfg.Issuer
 	v.caches[key] = c
 	return c, nil
 }
@@ -443,9 +472,9 @@ func discoverJWKSURL(ctx context.Context, client *http.Client, issuer string) (s
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("oidc discovery: status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := bodycap.ReadAll(resp.Body, bodycap.OAuth)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("oidc discovery read: %w", err)
 	}
 	var doc struct {
 		JWKSURI string `json:"jwks_uri"`

@@ -414,6 +414,12 @@ type IssuerResolver = auth.IssuerResolver
 // https (plain http only on loopback). The issuer never
 // allows operator login (AdminEnabled is ignored); that stays on [[auth]].
 //
+// The JWKS URL is fetched through Atryum's address guard, as an upstream's
+// OAuth URLs are: no redirect is followed, no proxy is used, the reply is
+// capped at 1 MiB, the cloud metadata and credential addresses are never
+// reached, and under WithPublicUpstreamsOnly only public addresses are
+// (otherwise the JWKS URL's own host is trusted, for an internal IdP).
+//
 // [[auth]] wins for its own issuers: f is never asked about them. An error
 // from f refuses the token (401) and is logged. f runs on every agent
 // request with such a token, so a slow lookup should cache; the signing
@@ -440,7 +446,8 @@ func WithIssuerResolver(f IssuerResolver) Option {
 // It covers every connection Atryum makes for an HTTP upstream: initialize,
 // tools/list, tools/call and forwarded MCP methods (JSON and streamed
 // replies alike), redirects, the server test, and OAuth discovery, client
-// registration and token exchange and refresh. Each connection must go to a
+// registration and token exchange and refresh, and the JWKS URLs of issuers
+// from WithIssuerResolver. Each connection must go to a
 // public address: loopback, private, link-local, unique-local, shared
 // (100.64.0.0/10), reserved, multicast and unspecified addresses are
 // refused, as is the cloud metadata address, and a NAT64 or 6to4 address is
@@ -472,4 +479,13 @@ func (o options) upstreamClient() *mcp.Client {
 		return mcp.NewGuardedHTTPClient(netguard.PublicOnly)
 	}
 	return mcp.NewHTTPClient()
+}
+
+// upstreamRule is the address rule for URLs people other than the operator
+// registered: upstreams' OAuth URLs and resolved issuers' JWKS URLs.
+func (o options) upstreamRule() netguard.Rule {
+	if o.publicUpstreamsOnly {
+		return netguard.PublicOnly
+	}
+	return netguard.RegisteredHost
 }

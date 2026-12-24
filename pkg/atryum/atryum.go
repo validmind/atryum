@@ -118,14 +118,15 @@ func checkAgentAuth(cfg config.Config, issuerResolver bool) error {
 }
 
 // agentValidator builds the token validator from [[auth]] and, when set, the
-// issuer resolver, whose issuers must be https (secureIssuers).
+// issuer resolver, whose issuers must be https (secureIssuers) and whose
+// keys are fetched under the upstreams' address rule (upstreamRule).
 func agentValidator(cfg config.Config, o options) (*auth.Validator, error) {
 	v, err := auth.NewValidator(cfg.Auth, nil)
 	if err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
 	}
 	if o.issuerResolver != nil {
-		v = v.WithIssuerResolver(secureIssuers(o.issuerResolver))
+		v = v.WithIssuerResolver(secureIssuers(o.issuerResolver)).WithResolvedIssuerNetwork(o.upstreamRule())
 	}
 	return v, nil
 }
