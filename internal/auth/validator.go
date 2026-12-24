@@ -452,6 +452,7 @@ func (v *Validator) cacheFor(ctx context.Context, cfg Config, key string, resolv
 		client = v.resolvedNetwork.Client(netguard.HostOf(jwksURL), 10*time.Second)
 	}
 	c := newKeyCache(jwksURL, client, 10*time.Minute)
+	c.issuer = cfg.Issuer
 	v.caches[key] = c
 	return c, nil
 }

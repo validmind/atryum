@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -173,5 +175,66 @@ func TestJWKSReplyIsCapped(t *testing.T) {
 	}
 	if _, err := discoverJWKSURL(context.Background(), big.Client(), big.URL); !errors.Is(err, bodycap.ErrTooLarge) {
 		t.Fatalf("discovery = %v, want ErrTooLarge", err)
+	}
+}
+
+// A failed JWKS fetch for a resolved issuer tells the caller only "invalid
+// token", but logs why at warn so the operator can fix it: never the token,
+// the URL's path or query, or key material.
+func TestFailedJWKSFetchLogsTheReason(t *testing.T) {
+	idp := newTestIdP(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, idp.jwksURL(), http.StatusFound)
+		case "/big":
+			_, _ = w.Write([]byte(`{"keys":[],"pad":"`))
+			_, _ = w.Write([]byte(strings.Repeat("a", int(bodycap.OAuth))))
+			_, _ = w.Write([]byte(`"}`))
+		default:
+			http.Error(w, "down", http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	slocal := strings.TrimPrefix(srv.URL, "http://")
+	_, port, _ := net.SplitHostPort(slocal)
+	fakeNet(t, map[string]string{
+		"keys.example.com":               "93.184.216.34",
+		"keys.internal.example-bank.com": "10.0.0.5",
+	}, map[string]string{"93.184.216.34:" + port: slocal})
+
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	for _, tc := range []struct {
+		name, url, reason string
+	}{
+		{"refused address", "http://keys.internal.example-bank.com:" + port + "/jwks.json?secret=s3cr3t", `reason="refused address: private address"`},
+		{"redirect", "http://keys.example.com:" + port + "/redirect?secret=s3cr3t", `reason="redirect not followed: HTTP status 302"`},
+		{"too large", "http://keys.example.com:" + port + "/big?secret=s3cr3t", `reason="reply too large"`},
+		{"HTTP status", "http://keys.example.com:" + port + "/down?secret=s3cr3t", `reason="HTTP status 500"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			token := idp.sign(t, runtimeClaims(runtimeIssuer))
+			v := (*Validator)(nil).WithIssuerResolver(resolverAt(tc.url)).WithResolvedIssuerNetwork(netguard.PublicOnly)
+			_, err := v.Validate(context.Background(), token)
+			var verr *ValidationError
+			if !errors.As(err, &verr) || verr.Description != "invalid token" {
+				t.Fatalf("err = %v, want invalid token", err)
+			}
+			out := buf.String()
+			for _, want := range []string{"level=WARN", `msg="jwks fetch failed"`, "issuer_host=" + netguard.HostOf(runtimeIssuer), tc.reason} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log %q lacks %q", out, want)
+				}
+			}
+			for _, leak := range []string{token, "s3cr3t", "/jwks.json", "/redirect", "/big", "/down"} {
+				if strings.Contains(out, leak) {
+					t.Errorf("log %q carries %q", out, leak)
+				}
+			}
+		})
 	}
 }
