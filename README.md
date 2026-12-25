@@ -311,6 +311,6 @@ For HTTP-mode servers that use hosted OAuth, Atryum owns the browser connect flo
 A plain MCP proxy forwards JSON-RPC and maybe logs it. Atryum's value is what happens between receipt and forward:
 
 - **Credentials never leave Atryum.** The agent gets the result; the upstream gets a credentialed call; the agent never holds the OAuth token.
-- **Every call is a decision, not a pass-through.** Rules match on agent identity, server, tool, and arguments; the decision and its rationale are recorded.
+- **Every call is a decision, not a pass-through.** Rules match on agent identity, server, and tool; the decision and its rationale are recorded.
 - **The hook path covers what MCP doesn't.** Harness-local tools (file edits, shell, in-process functions) are mediated through the same rule engine via pre-tool hooks, so a single policy spans MCP and non-MCP tools.
 - **Audit is the storage layer, not a side channel.** Invocations and their event streams are the canonical state; the UI, the SSE stream, and the per-agent listing are all just views over the same durable rows.
