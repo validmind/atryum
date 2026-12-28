@@ -259,6 +259,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (HTTP and stdio), LLM judge replies and ValidMind backend replies, 1 MiB for
   OAuth metadata, client registration and token replies. A reply over its cap
   fails that call instead of being read into memory whole.
+- `atryum-cli` caps the server's reply at 10 MiB too, like every other reply
+  Atryum reads. A longer reply fails with `reply is larger than the limit`
+  instead of being read into memory whole.
 - Atryum keeps only the first 64 KiB of a stdio server's stderr. Before, a
   server writing hundreds of MiB to stderr grew Atryum's memory by as much and
   put all of it into the call's error message. The rest is dropped, the message
