@@ -328,6 +328,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The release image (`Dockerfile.prod`) starts under an arbitrary UID whose
+  group is root (0), as OpenShift's restricted security policy assigns (for
+  example `docker run --user 1000770000:0`). It failed before because `/app`,
+  where Atryum writes its SQLite database and operator token file, was
+  writable only by its owner. `/app` and `/home/atryum` now belong to group 0
+  and are group-writable, and `HOME` is set to `/home/atryum`. The default
+  user (UID 65532) is unchanged. A volume you mount at `/app` must be writable
+  by group 0 for this (`chown -R 65532:0` and `chmod -R g=u` on it).
 - With `[otel] enabled = true`, health and readiness probes (`GET /healthz`, and
   `GET /readyz` where an embedding program mounts it) no longer create a trace
   per request. Probes are still answered as before; a trace list now shows only

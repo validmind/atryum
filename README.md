@@ -280,6 +280,8 @@ docker compose --profile prod up    # one binary, embedded UI :8080
 
 The images run as a non-root user (UID 65532 for `Dockerfile.prod`, 1000 for `Dockerfile`) that owns `/app`, where the default SQLite database lives. A mounted `atryum.toml` must be readable by that user (mode 0644, or owned by it); a volume at `/app` written by an earlier, root-run image needs `chown -R 65532:65532` once, or Atryum fails to start (permission denied on its database or operator token file).
 
+The release image also starts under an arbitrary UID whose group is root (0), as OpenShift's restricted security policy assigns: `/app` and the home directory (`/home/atryum`, which `HOME` points to) belong to group 0 and are group-writable, so `docker run --user 1000770000:0 validmind/atryum` works with no extra setup. A volume you mount at `/app` must be writable by group 0 too (`chown -R 65532:0 <path>` and `chmod -R g=u <path>`); OpenShift's persistent volumes usually are.
+
 ## Debugging
 
 ```bash

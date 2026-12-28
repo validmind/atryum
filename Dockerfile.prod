@@ -68,10 +68,16 @@ COPY --from=builder /atryum /usr/local/bin/atryum
 # default SQLite database (./atryum.db) and the operator token beside it, so
 # it must be writable by this UID. A volume mounted there from an older,
 # root-run image needs `chown -R 65532:65532` once (see CHANGELOG).
+# /app and the home directory belong to group 0 with the owner's permissions
+# (chmod g=u), so the image also starts under an arbitrary UID whose group is
+# root, as OpenShift's restricted policy assigns. HOME is set because such a
+# UID has no passwd entry.
 RUN addgroup -S -g 65532 atryum \
   && adduser -S -D -u 65532 -G atryum -h /home/atryum -s /sbin/nologin atryum \
   && mkdir -p /app \
-  && chown atryum:atryum /app
+  && chown 65532:0 /app /home/atryum \
+  && chmod g=u /app /home/atryum
+ENV HOME=/home/atryum
 WORKDIR /app
 USER 65532:65532
 ENTRYPOINT ["atryum", "run", "-config", "/app/atryum.toml"]
