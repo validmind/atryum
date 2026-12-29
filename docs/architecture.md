@@ -366,9 +366,9 @@ the database handle, an embedding program can set:
   token requests) reaches only public addresses, for a program whose
   upstreams are registered by people it doesn't trust with its network. The
   registered host isn't trusted, the cloud metadata and credential addresses
-  and a URL with no host are refused, and the address is checked when it is dialed, so DNS
-  rebinding can't get around it. These connections ignore HTTP proxy
-  settings. Stdio upstreams aren't covered.
+  and a URL with no host are refused, and the address is checked when it is
+  dialed, so DNS rebinding can't get around it. These connections ignore
+  HTTP proxy settings. Stdio upstreams aren't covered.
 
 ### Tenants
 

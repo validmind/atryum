@@ -397,6 +397,7 @@ var metadataAddresses = []string{
 	"100.100.100.200",    // Alibaba Cloud metadata
 	"192.0.0.192",        // Oracle Cloud metadata (older instances)
 	"fd00:c1::a9fe:a9fe", // Oracle Cloud metadata over IPv6
+	"169.254.0.23",       // Tencent Cloud metadata
 }
 
 func parseIPs(list []string) []net.IP {

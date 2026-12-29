@@ -490,8 +490,7 @@ func TestPublicOnlyIgnoresTrustedLoginHosts(t *testing.T) {
 
 // Every cloud metadata and credential endpoint is refused under every rule:
 // as a public-only address, as the registered host, as a listed login host
-// and as a name resolving to it, in each spelling of the address. (Shortcut
-// story 20365.)
+// and as a name resolving to it, in each spelling of the address.
 var metadataEndpoints = []string{
 	"169.254.169.254",    // instance metadata (AWS, GCP, Azure, Oracle, ...)
 	"fd00:ec2::254",      // AWS IPv6
@@ -503,6 +502,7 @@ var metadataEndpoints = []string{
 	"100.100.100.200",    // Alibaba Cloud
 	"192.0.0.192",        // Oracle Cloud
 	"fd00:c1::a9fe:a9fe", // Oracle Cloud IPv6
+	"169.254.0.23",       // Tencent Cloud
 }
 
 // spellings is ip and, for an IPv4 address, the IPv6 forms that carry it:

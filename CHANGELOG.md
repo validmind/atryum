@@ -51,6 +51,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Atryum now refuses every known cloud metadata and credential address, not
+  only `169.254.169.254`, `fd00:ec2::254` and Azure's `168.63.129.16`: also
+  AWS ECS task credentials (`169.254.170.2`), EKS Pod Identity
+  (`169.254.170.23`, `fd00:ec2::23`), Google Cloud over IPv6
+  (`fd20:ce::254`), Alibaba Cloud (`100.100.100.200`), Oracle Cloud
+  (`192.0.0.192`, `fd00:c1::a9fe:a9fe`) and Tencent Cloud (`169.254.0.23`).
+  They are refused under every rule, even as an MCP server's own host or a
+  listed login host, and in their IPv4-mapped, NAT64 and 6to4 forms. Before,
+  the newly listed addresses were reachable when they were the registered
+  host, a listed login host or what a trusted name resolved to.
 - Disabling an agent now stops it however it connects. Before, only its `atr_`
   API keys were refused: an IdP token, a self-declared agent ID or a Claude
   Managed Agent bound to the agent kept making tool calls and submitting plans.
