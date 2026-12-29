@@ -11,6 +11,8 @@ This example deploys:
 
 The Atryum image runs as a non-root user, UID 65532 (on OpenShift, the UID the namespace assigns), so the Secret is mounted with mode `0444` for that user to read it. On plain Kubernetes you can tighten it to `0440` by adding `fsGroup: 65532` to the pod's `securityContext`; OpenShift's restricted policy rejects a fixed `fsGroup`, so the example leaves it out.
 
+OpenShift runs the container under an arbitrary UID from the namespace's range, with group 0. The image supports that: its working directory `/app`, where Atryum writes the operator token file (and the SQLite database, when no `database_url` is set), belongs to group 0 and is group-writable, so the pod starts under the restricted policy without `runAsUser`, an `anyuid` SCC or an `operator_token_file` override.
+
 ## Files
 
 - `atryum-openshift.yaml` — full stack example with Atryum, PostgreSQL, PVC, Service, and Ingress
