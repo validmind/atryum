@@ -21,6 +21,7 @@ import (
 	"github.com/validmind/atryum/internal/invocation"
 	"github.com/validmind/atryum/internal/managedagents"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/publicerr"
 	"github.com/validmind/atryum/internal/store"
 
 	_ "modernc.org/sqlite"
@@ -53,6 +54,7 @@ type stubService struct {
 	createSessionAgentID string
 	plan                 invocation.Plan
 	planErr              error
+	cancelErr            error // CancelPlan's error when set; else planErr
 	planSubmitReq        *invocation.PlanSubmitRequest
 	planApproveID        string
 	planTTL              int
@@ -172,6 +174,9 @@ func (s *stubService) ExpirePlan(_ context.Context, id string, _ string) (invoca
 }
 func (s *stubService) CancelPlan(_ context.Context, id string) (invocation.Plan, error) {
 	s.planCancelID = id
+	if s.cancelErr != nil {
+		return s.plan, s.cancelErr
+	}
 	return s.plan, s.planErr
 }
 func (s *stubService) PlansEnabled() bool { return !s.plansDisabled }
@@ -690,7 +695,7 @@ func TestExternalSessionUsesAuthenticatedIdentityOverClaimedAgentID(t *testing.T
 // error to http.StatusBadRequest, so a validation failure must not be mistaken
 // for a server error.
 func TestExternalSessionMintRejectionReturns400(t *testing.T) {
-	svc := &stubService{invErr: fmt.Errorf("session requires an agent binding")}
+	svc := &stubService{invErr: publicerr.New("session requires an agent binding")}
 	h := NewHandler(svc, stubServerService{}, nil, nil, nil, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/external/sessions", strings.NewReader(`{}`))
 	req.Header.Set("content-type", "application/json")

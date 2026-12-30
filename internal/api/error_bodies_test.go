@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/validmind/atryum/internal/publicerr"
 	"github.com/validmind/atryum/internal/store"
 )
 
@@ -122,7 +123,7 @@ func TestExternalEndpointsHideStoreErrors(t *testing.T) {
 
 // A validation error is the agent's to fix, so its text still reaches it.
 func TestExternalEndpointsKeepValidationMessages(t *testing.T) {
-	stub := &stubService{planErr: errors.New("goal is required")}
+	stub := &stubService{planErr: publicerr.New("goal is required")}
 	h := NewHandler(stub, stubServerService{}, nil, nil, nil, nil, nil, nil, nil, nil)
 	w := httptest.NewRecorder()
 	h.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/external/plans", strings.NewReader(`{"actions":[{"tool":"t"}]}`)))
@@ -199,9 +200,10 @@ func TestMCPToolCallHidesDriverErrors(t *testing.T) {
 	}
 }
 
-// An upstream MCP server that can't be reached is the agent's server, not
-// the store: its error still reaches the agent as before.
-func TestMCPToolCallKeepsUpstreamErrors(t *testing.T) {
+// An upstream MCP server that can't be reached is not the agent's to see:
+// the error names the upstream's address, so the agent gets a generic
+// JSON-RPC error and the detail is logged.
+func TestMCPToolCallHidesUpstreamErrors(t *testing.T) {
 	upstream := fmt.Errorf("call tool: %w", &url.Error{Op: "Post", URL: "https://mcp.example.com/mcp", Err: &net.OpError{
 		Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED,
 	}})
@@ -210,7 +212,7 @@ func TestMCPToolCallKeepsUpstreamErrors(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/mcp/demo", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"demo_tool","arguments":{"a":1}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	h.Routes().ServeHTTP(w, req)
-	if !strings.Contains(w.Body.String(), "mcp.example.com") {
-		t.Fatalf("tools/call = %s, want the upstream error", w.Body.String())
+	if strings.Contains(w.Body.String(), "mcp.example.com") || !strings.Contains(w.Body.String(), publicInternalMessage) {
+		t.Fatalf("tools/call = %s, want %q without the upstream error", w.Body.String(), publicInternalMessage)
 	}
 }

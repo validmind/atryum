@@ -370,6 +370,20 @@ the database handle, an embedding program can set:
   rebinding can't get around it. These connections ignore HTTP proxy
   settings. Stdio upstreams aren't covered.
 
+Errors an agent sees are allowlisted. At the agent-facing endpoints
+(`/api/v1/invocations`, `/api/v1/external/invocations`, sessions and plans, and
+the MCP JSON-RPC errors of `tools/list`, `tools/call` and the Atryum tools), an
+error's text reaches the agent only when the service created it as meant for
+the agent (`internal/publicerr`: a missing field, an unknown server, a disabled
+agent, a wrong status) or it is an `UpstreamUnavailable` from the credential
+function, whose `Message` is for the caller. Anything else, including an error
+from `WithEventHook` or the credential function and any store or upstream
+failure, reaches the agent as a generic message for the status the handler
+chose (`bad request`, `forbidden`, `conflict`; `not found` for an unknown
+record; `internal error` for a store failure and on JSON-RPC), and its detail is
+logged. An upstream that rejects Atryum's credential is told to the agent as
+`the upstream rejected the credential (HTTP 401)`, without the upstream's reply.
+
 ### Tenants
 
 On PostgreSQL one database can hold many tenants' data. Every table has a

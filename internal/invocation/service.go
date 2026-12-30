@@ -21,6 +21,7 @@ import (
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/invocation/policy"
 	"github.com/validmind/atryum/internal/mcp"
+	"github.com/validmind/atryum/internal/publicerr"
 	"github.com/validmind/atryum/pkg/tenant"
 )
 
@@ -137,7 +138,7 @@ func (s *Service) refuseDisabledAgent(ctx context.Context, agentID string) error
 	if err != nil || !rec.Disabled {
 		return nil
 	}
-	return fmt.Errorf("%w: %s", ErrAgentDisabled, agentID)
+	return publicerr.Errorf("%w: %s", ErrAgentDisabled, agentID)
 }
 
 // RefuseDisabledAgent is refuseDisabledAgent for callers outside the service:
@@ -368,15 +369,15 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest, a
 
 func (s *Service) createSession(ctx context.Context, req CreateSessionRequest, agentID, id string) (SessionResponse, error) {
 	if s.sessions == nil {
-		return SessionResponse{}, fmt.Errorf("sessions not enabled")
+		return SessionResponse{}, publicerr.New("sessions not enabled")
 	}
 	now := time.Now().UTC()
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return SessionResponse{}, fmt.Errorf("session requires an agent binding")
+		return SessionResponse{}, publicerr.New("session requires an agent binding")
 	}
 	if len([]rune(agentID)) > maxExternalSessionAgentIDChars {
-		return SessionResponse{}, fmt.Errorf("agent_id is too long")
+		return SessionResponse{}, publicerr.New("agent_id is too long")
 	}
 	sess := ExternalSession{
 		ID:              id,
@@ -401,10 +402,10 @@ func (s *Service) createSession(ctx context.Context, req CreateSessionRequest, a
 
 func (s *Service) Invoke(ctx context.Context, req CreateInvocationRequest) (InvocationResponse, error) {
 	if req.Server == "" {
-		return InvocationResponse{}, fmt.Errorf("server is required")
+		return InvocationResponse{}, publicerr.New("server is required")
 	}
 	if req.Tool == "" {
-		return InvocationResponse{}, fmt.Errorf("tool is required")
+		return InvocationResponse{}, publicerr.New("tool is required")
 	}
 	// Refused before anything else, upstream resolution included.
 	if err := s.refuseDisabledAgent(ctx, auth.AgentIDFromContext(ctx)); err != nil {
@@ -1054,11 +1055,11 @@ const (
 // dropping the context.
 func (s *Service) lookupSessionForAgent(ctx context.Context, sessionID, agentID string) (ExternalSession, error) {
 	if s.sessions == nil {
-		return ExternalSession{}, fmt.Errorf("sessions not enabled")
+		return ExternalSession{}, publicerr.New("sessions not enabled")
 	}
 	sess, err := s.sessions.GetSession(ctx, sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ExternalSession{}, fmt.Errorf("unknown session_id")
+		return ExternalSession{}, publicerr.New("unknown session_id")
 	}
 	if err != nil {
 		return ExternalSession{}, err
@@ -1072,13 +1073,13 @@ func (s *Service) lookupSessionForAgent(ctx context.Context, sessionID, agentID 
 	// reaper can clean them up.
 	storedAgentID := strings.TrimSpace(sess.AgentID)
 	if storedAgentID == "" {
-		return ExternalSession{}, fmt.Errorf("session is not bound to an agent")
+		return ExternalSession{}, publicerr.New("session is not bound to an agent")
 	}
 	if storedAgentID != strings.TrimSpace(agentID) {
-		return ExternalSession{}, fmt.Errorf("session_id does not belong to this agent")
+		return ExternalSession{}, publicerr.New("session_id does not belong to this agent")
 	}
 	if !sess.ExpiresAt.IsZero() && time.Now().UTC().After(sess.ExpiresAt) {
-		return ExternalSession{}, fmt.Errorf("session_id expired")
+		return ExternalSession{}, publicerr.New("session_id expired")
 	}
 	return sess, nil
 }
@@ -1115,7 +1116,7 @@ func (s *Service) lookupSessionForAgent(ctx context.Context, sessionID, agentID 
 // the reaped session's history.
 func (s *Service) getOrCreateSession(ctx context.Context, agentID, clientSessionID, harness string) (string, error) {
 	if s.sessions == nil {
-		return "", fmt.Errorf("sessions not enabled")
+		return "", publicerr.New("sessions not enabled")
 	}
 	clientSessionID = truncateContextText(strings.TrimSpace(clientSessionID), maxExternalSessionMetadataChars)
 	agentID = strings.TrimSpace(agentID)
@@ -1597,7 +1598,7 @@ func (s *Service) resolvePending(ctx context.Context, invocationID string, appro
 // Otherwise, the invocation enters pending_approval for human review.
 func (s *Service) Submit(ctx context.Context, req ExternalSubmitRequest) (InvocationResponse, error) {
 	if req.Tool == "" {
-		return InvocationResponse{}, fmt.Errorf("tool is required")
+		return InvocationResponse{}, publicerr.New("tool is required")
 	}
 	// Prefer SessionContext; fall back to the deprecated chat_context / context
 	// fields for older harness plugins.
@@ -1642,7 +1643,7 @@ func (s *Service) Submit(ctx context.Context, req ExternalSubmitRequest) (Invoca
 		agentID = strings.TrimSpace(req.AgentID)
 	}
 	if len([]rune(agentID)) > maxExternalSessionAgentIDChars {
-		return InvocationResponse{}, fmt.Errorf("agent_id is too long")
+		return InvocationResponse{}, publicerr.New("agent_id is too long")
 	}
 	if err := s.refuseDisabledAgent(ctx, agentID); err != nil {
 		return InvocationResponse{}, err
@@ -2094,7 +2095,7 @@ func requireStatus(inv Invocation, target string, allowed ...Status) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("invocation %s cannot move to %s from %s: %w", inv.InvocationID, target, inv.Status, ErrInvalidTransition)
+	return publicerr.Errorf("invocation %s cannot move to %s from %s: %w", inv.InvocationID, target, inv.Status, ErrInvalidTransition)
 }
 
 // checkOwnership rejects access to inv when the request carries an
@@ -2117,7 +2118,7 @@ func checkOwnership(ctx context.Context, inv Invocation) error {
 		owner = strings.TrimSpace(*inv.AgentID)
 	}
 	if owner != "" && owner != callerID {
-		return fmt.Errorf("invocation %s: %w", inv.InvocationID, ErrNotOwner)
+		return publicerr.Errorf("invocation %s: %w", inv.InvocationID, ErrNotOwner)
 	}
 	return nil
 }
@@ -2150,7 +2151,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 	// A proxied Invoke's outcome is the upstream's reply, which Atryum
 	// records itself; a report from outside would forge it.
 	if inv.Upstream != "" {
-		return InvocationResponse{}, fmt.Errorf("invocation %s: %w", inv.InvocationID, ErrNotExternal)
+		return InvocationResponse{}, publicerr.Errorf("invocation %s: %w", inv.InvocationID, ErrNotExternal)
 	}
 	now := time.Now().UTC()
 	// Every write below is a compare-and-set from the status read here, so a
@@ -2227,7 +2228,7 @@ func (s *Service) RecordExecution(ctx context.Context, invocationID string, upda
 			return InvocationResponse{}, err
 		}
 	default:
-		return InvocationResponse{}, fmt.Errorf("invalid execution_status %q (expected running|completed|failed|cancelled)", update.ExecutionStatus)
+		return InvocationResponse{}, publicerr.Errorf("invalid execution_status %q (expected running|completed|failed|cancelled)", update.ExecutionStatus)
 	}
 	return s.toResponse(inv), nil
 }
@@ -2257,7 +2258,7 @@ func (s *Service) Notice(ctx context.Context, server string) string {
 
 func (s *Service) ListTools(ctx context.Context, server string) ([]mcp.Tool, error) {
 	if server == "" {
-		return nil, fmt.Errorf("server is required")
+		return nil, publicerr.New("server is required")
 	}
 	upstream, err := s.resolver.ResolveContext(mcp.WithPurpose(ctx, mcp.PurposeList), server)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/invocation/policy"
+	"github.com/validmind/atryum/internal/publicerr"
 )
 
 // Verdict is a Decider's answer for one tool call.
@@ -205,7 +206,7 @@ func (s *Service) updateFrom(from Status) func(context.Context, Invocation) erro
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("invocation %s is no longer %s: %w", inv.InvocationID, from, ErrInvalidTransition)
+			return publicerr.Errorf("invocation %s is no longer %s: %w", inv.InvocationID, from, ErrInvalidTransition)
 		}
 		return nil
 	}
@@ -405,7 +406,7 @@ func (s *Service) ReportStuck(ctx context.Context, server string, args map[strin
 // ErrIdempotencyConflict means the caller reused an idempotency key for a
 // different request (another tool, server or input, or the other submit
 // path). The earlier invocation is not returned or described.
-var ErrIdempotencyConflict = errors.New("idempotency key was already used for a different request")
+var ErrIdempotencyConflict = publicerr.New("idempotency key was already used for a different request")
 
 // priorRequest returns the invocation an earlier request from agentID created
 // with key, when the request was the same: same upstream (empty on the submit

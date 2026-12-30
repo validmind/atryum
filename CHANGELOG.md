@@ -51,6 +51,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Agent-facing endpoints now pass on an error's text only when Atryum made it
+  for the agent. Before, any error that wasn't recognised as a database error
+  reached the agent as it was, so a database error wrapped in a way that hid
+  its type, a credential that couldn't be decrypted, or an upstream that
+  couldn't be reached sent its text (table names, internal addresses) to the
+  agent. Now every message Atryum writes for agents (a missing tool, an unknown
+  server, a disabled agent, a reused idempotency key, a wrong status, plan and
+  session rejections) arrives exactly as before, and anything else gets a
+  generic message for its status (`bad request`, `forbidden`, `conflict`,
+  `not found`, `internal error`) with the detail in Atryum's log. This covers
+  `/api/v1/invocations`, `/api/v1/external/invocations` (submit and outcome
+  reports), `/api/v1/external/sessions`, `/api/v1/external/plans` (submit and
+  cancel), and the JSON-RPC errors of MCP `tools/list`, `tools/call` and the
+  Atryum plan and rules tools. Upstream failures on `tools/list` are now
+  generic too, except an upstream rejecting the credential, which says
+  `the upstream rejected the credential (HTTP 401)` without the upstream's
+  reply. For embedders: an error from `WithEventHook`, or from a
+  `WithUpstreamCredentials` function that isn't an `UpstreamUnavailable`, is
+  no longer shown to the agent; return an `UpstreamUnavailable` with a
+  `Message` for a refusal the agent should read.
 - Disabling an agent now stops it however it connects. Before, only its `atr_`
   API keys were refused: an IdP token, a self-declared agent ID or a Claude
   Managed Agent bound to the agent kept making tool calls and submitting plans.
