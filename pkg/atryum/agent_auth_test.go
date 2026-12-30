@@ -111,7 +111,6 @@ func TestAgentValidatorRefusesHTTPIssuers(t *testing.T) {
 // Main fetches a resolved issuer's keys under the upstreams' address rule:
 // with WithPublicUpstreamsOnly a JWKS URL on loopback is never requested;
 // without it, the JWKS URL's own host is trusted (an internal IdP).
-// (Shortcut story 20404.)
 func TestAgentValidatorFetchesResolvedKeysUnderTheUpstreamRule(t *testing.T) {
 	var hits atomic.Int64
 	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

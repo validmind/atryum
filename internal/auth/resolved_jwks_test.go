@@ -19,8 +19,7 @@ import (
 
 // A resolved issuer's JWKS URL is registered while Atryum runs, often by
 // someone the deployment doesn't trust with its network, so its keys are
-// fetched through netguard like an upstream's OAuth URLs. (Shortcut story
-// 20404.)
+// fetched through netguard like an upstream's OAuth URLs.
 
 // fakeNet makes names resolve through dns and dials of the addresses in
 // routes land on a local server, counting every dial netguard lets through.
