@@ -352,7 +352,8 @@ the database handle, an embedding program can set:
   be recorded before a tool runs stops the call (it is denied); once the tool
   has run, its outcome is recorded even if the caller has gone, and a failure
   to record it is logged rather than returned, so the agent is not invited to
-  retry a call that already ran.
+  retry a call that already ran. The agent sees why a call was stopped only
+  when the hook returns an `atryum.PublicError`.
 - `WithRequireAgentAuth`: refuse to start without an enabled `[[auth]]` issuer
   or with `skip_verify`, and reject agent requests without a verified identity.
   Agent API keys do not count as that issuer.
@@ -375,10 +376,11 @@ Errors an agent sees are allowlisted. At the agent-facing endpoints
 the MCP JSON-RPC errors of `tools/list`, `tools/call` and the Atryum tools), an
 error's text reaches the agent only when the service created it as meant for
 the agent (`internal/publicerr`: a missing field, an unknown server, a disabled
-agent, a wrong status) or it is an `UpstreamUnavailable` from the credential
-function, whose `Message` is for the caller. Anything else, including an error
-from `WithEventHook` or the credential function and any store or upstream
-failure, reaches the agent as a generic message for the status the handler
+agent, a wrong status), an embedder marked it with `atryum.PublicError` (an
+event hook's reason for refusing a call, found even when wrapped), or it is an
+`UpstreamUnavailable` from the credential function, whose `Message` is for the
+caller. Anything else, including any other error from `WithEventHook` or the
+credential function and any store or upstream failure, reaches the agent as a generic message for the status the handler
 chose (`bad request`, `forbidden`, `conflict`; `not found` for an unknown
 record; `internal error` for a store failure and on JSON-RPC), and its detail is
 logged. An upstream that rejects Atryum's credential is told to the agent as
