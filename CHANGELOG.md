@@ -328,6 +328,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A finished call is never changed. Two final reports for the same external
+  call (`PATCH /api/v1/external/invocations/{id}` with `completed`, `failed`
+  or `cancelled`) that overlap, such as a resend after a client timeout or a
+  proxy `504`, record one outcome and one event. The overlapping repeat now
+  gets `200` with the recorded invocation, as a repeat arriving later already
+  did, instead of `409 Conflict`; its own result is ignored. A report of a
+  different outcome still gets `409`. On the proxy path (`Invoke`), every
+  write to the invocation (denial, approval hold, execution and the tool's
+  outcome) is made only from the status Atryum read, so a call another writer
+  has finished is never overwritten, and its tool is not called if it was
+  finished before running.
 - The release image (`Dockerfile.prod`) starts under an arbitrary UID whose
   group is root (0), as OpenShift's restricted security policy assigns (for
   example `docker run --user 1000770000:0`). It failed before because `/app`,
