@@ -222,3 +222,66 @@ func TestFailedJWKSFetchWarnsOncePerInterval(t *testing.T) {
 		t.Fatalf("after the interval: %d fetches, want 2", n)
 	}
 }
+
+// A request waiting for another's fetch gives up when its own context ends,
+// and the fetch itself outlives the request that started it: others may be
+// waiting on it, and the attempt counts against the interval either way.
+func TestFetchOutlivesItsRequestAndWaitersHonourTheirContext(t *testing.T) {
+	idp := newTestIdP(t)
+	release := make(chan struct{})
+	jwks := newRotatingJWKS(t, idp, func() {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	c := newKeyCache(jwks.server.URL+"/jwks.json", jwks.server.Client(), time.Minute)
+
+	// The first request starts the fetch, which the issuer holds.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.Get(ctx1, idp.kid)
+		first <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for jwks.hits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if jwks.hits.Load() == 0 {
+		close(release)
+		t.Fatal("the first request never fetched")
+	}
+
+	// A second request waits for that fetch, but only as long as its own
+	// context lasts.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	start := time.Now()
+	_, err := c.Get(ctx2, idp.kid)
+	if took := time.Since(start); err == nil || took > time.Second {
+		close(release)
+		t.Fatalf("waiting request: err = %v after %v, want an error well under 1s", err, took)
+	}
+
+	// The first request goes away; its fetch carries on and succeeds.
+	cancel1()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("first request after its context was canceled: %v, want the fetch to finish", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never returned")
+	}
+
+	if key, err := c.Get(context.Background(), idp.kid); err != nil || key == nil {
+		t.Fatalf("third request: key = %v, err = %v", key, err)
+	}
+	if n := jwks.hits.Load(); n != 1 {
+		t.Fatalf("%d fetches, want 1", n)
+	}
+}
