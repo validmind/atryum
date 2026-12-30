@@ -453,6 +453,9 @@ func (v *Validator) cacheFor(ctx context.Context, cfg Config, key string, resolv
 	}
 	c := newKeyCache(jwksURL, client, 10*time.Minute)
 	c.issuer = cfg.Issuer
+	if v.now != nil {
+		c.now = v.now
+	}
 	v.caches[key] = c
 	return c, nil
 }

@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent-token signing keys (JWKS) are fetched at most once every 30 seconds
+  per issuer key cache. Before, each token with a `kid` the cache didn't hold
+  fetched the issuer's JWKS again, so a run of such tokens cost one fetch
+  each. Now a token with an unknown `kid` inside that window is refused as an
+  invalid token without a fetch, requests that arrive while a fetch runs wait
+  for it instead of starting their own, and the `jwks fetch failed` warning
+  comes once per failed fetch rather than once per request. A rotated key is
+  still picked up: the first token with the new `kid` after the window
+  fetches it.
 - A tool result is no longer marked failed because its text contains "not
   found". Only a JSON-RPC error, `isError: true` or an HTTP error status marks
   a tool call failed. A server that reports errors only in plain text now shows
