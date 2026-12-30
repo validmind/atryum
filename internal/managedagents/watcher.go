@@ -15,6 +15,7 @@ import (
 
 	"github.com/validmind/atryum/internal/auth"
 	"github.com/validmind/atryum/internal/invocation"
+	"github.com/validmind/atryum/internal/publicerr"
 )
 
 // pendingCall links an Anthropic tool-use event to the Atryum invocation it
@@ -608,11 +609,17 @@ const notStartedReason = "Atryum could not start this approved call, so it did n
 // startAndAllow records the approved call as running and only then lets
 // Claude run it. Recording can be refused (an embedder's event hook rejecting
 // the start, say for an expired lease); Claude then gets a deny instead, so a
-// call recorded as not started never runs.
+// call recorded as not started never runs. The deny carries the refusal's
+// text only when it is a public error (atryum.PublicError); any other error,
+// a plain hook error or a store failure, stays in the log. The cancelled
+// record gets the same reason, since an agent can read it back.
 func (w *watcher) startAndAllow(ctx context.Context, blockingID string, pc pendingCall) bool {
 	if _, err := w.svc.inv.RecordExecution(ctx, pc.InvocationID, invocation.ExternalExecutionUpdate{ExecutionStatus: "running"}); err != nil {
 		w.log().Warn("start refused; denying the approved call", "invocation_id", pc.InvocationID, "error", err)
-		reason := notStartedReason + " " + err.Error()
+		reason := notStartedReason
+		if msg, ok := publicerr.Message(err); ok && msg != "" {
+			reason += " " + msg
+		}
 		if _, cerr := w.svc.inv.RecordExecution(ctx, pc.InvocationID, invocation.ExternalExecutionUpdate{ExecutionStatus: "cancelled", Message: reason}); cerr != nil {
 			w.log().Warn("could not record the refused call as cancelled", "invocation_id", pc.InvocationID, "error", cerr)
 		}

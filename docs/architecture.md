@@ -380,11 +380,17 @@ agent, a wrong status), an embedder marked it with `atryum.PublicError` (an
 event hook's reason for refusing a call, found even when wrapped), or it is an
 `UpstreamUnavailable` from the credential function, whose `Message` is for the
 caller. Anything else, including any other error from `WithEventHook` or the
-credential function and any store or upstream failure, reaches the agent as a generic message for the status the handler
-chose (`bad request`, `forbidden`, `conflict`; `not found` for an unknown
-record; `internal error` for a store failure and on JSON-RPC), and its detail is
-logged. An upstream that rejects Atryum's credential is told to the agent as
+credential function and any store or upstream failure, reaches the agent as a
+generic message for the status the handler chose (`bad request`, `forbidden`,
+`conflict`; `not found` for an unknown record; `internal error` for a store
+failure and on JSON-RPC), and its detail is logged. An upstream that rejects
+Atryum's credential is told to the agent as
 `the upstream rejected the credential (HTTP 401)`, without the upstream's reply.
+The Claude Managed Agents bridge does the same when it can't start an approved
+call: Claude's deny adds the refusal's text only for a public error. One
+exception: a credential-function error that comes as a call runs is recorded on
+the invocation as its failure, and the agent gets it as the tool result. What a
+call records as its result is outside this allowlist.
 
 ### Tenants
 

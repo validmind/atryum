@@ -67,11 +67,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Atryum plan and rules tools. Upstream failures on `tools/list` are now
   generic too, except an upstream rejecting the credential, which says
   `the upstream rejected the credential (HTTP 401)` without the upstream's
-  reply. For embedders: an error from `WithEventHook`, or from a
-  `WithUpstreamCredentials` function that isn't an `UpstreamUnavailable`, is
-  no longer shown to the agent. For a refusal the agent should read, return
+  reply. The Claude Managed Agents bridge follows the same rule: when it
+  can't start an approved call, Claude's deny carries the refusal's text only
+  if it is a public error. For embedders: an error from `WithEventHook` is no
+  longer shown to the agent, on any of these paths, including the Managed
+  Agents bridge. An error from a `WithUpstreamCredentials` function that isn't
+  an `UpstreamUnavailable` is no longer shown either, except when it comes as
+  a call runs: it is then recorded on the call as its failure, and the agent
+  gets it as the tool result. For a refusal the agent should read, return
   `atryum.PublicError(msg)` from the event hook (found even when wrapped), or
   an `UpstreamUnavailable` with a `Message` from the credential function.
+  What a call records as its result, and returns to the agent, is not changed
+  here.
 - Disabling an agent now stops it however it connects. Before, only its `atr_`
   API keys were refused: an IdP token, a self-declared agent ID or a Claude
   Managed Agent bound to the agent kept making tool calls and submitting plans.
