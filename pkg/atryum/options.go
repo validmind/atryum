@@ -462,15 +462,17 @@ func WithIssuerResolver(f IssuerResolver) Option {
 // from WithIssuerResolver. Each connection must go to a
 // public address: loopback, private, link-local, unique-local, shared
 // (100.64.0.0/10), reserved, multicast and unspecified addresses are
-// refused, as is the cloud metadata address, and a NAT64 or 6to4 address is
-// judged by the IPv4 address it carries. The upstream's own host is not
-// trusted, whatever it resolves to. The address is checked when the
-// connection is dialed, on the IP actually dialed, so a name that resolves
-// to a public address when it is saved and to an internal one later (DNS
-// rebinding) is still refused. These connections ignore HTTP proxy
-// settings (HTTP_PROXY, HTTPS_PROXY), since the check must see the address
-// connected to. Redirects of MCP calls are followed only within the
-// upstream's host, and OAuth requests follow none.
+// refused, as are the cloud metadata and credential addresses (AWS, ECS,
+// EKS Pod Identity, Google Cloud, Azure WireServer, Alibaba, Oracle and
+// Tencent Cloud), and a NAT64 or 6to4 address is judged by the IPv4 address
+// it carries. The upstream's own host is not trusted, whatever it resolves
+// to. The address is checked when the connection is dialed, on the IP
+// actually dialed, so a name that resolves to a public address when it is
+// saved and to an internal one later (DNS rebinding) is still refused.
+// These connections ignore HTTP proxy settings (HTTP_PROXY, HTTPS_PROXY),
+// since the check must see the address connected to. Redirects of MCP calls
+// are followed only within the upstream's host, and OAuth requests follow
+// none.
 //
 // A refused call fails before any connection is made, with an error naming
 // the host, the address and why ("refused to contact ... only public
