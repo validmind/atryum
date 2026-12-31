@@ -166,8 +166,12 @@ notifications, so there it always re-reads every 250 ms. The listener needs a
 session-mode connection: PgBouncer in transaction mode accepts `LISTEN` but
 never delivers notifications, leaving held requests on the two-second poll;
 set `server.database_listen = false` there to skip the listener and poll every
-250 ms. Decisions and the move to `executing` are
-compare-and-set on the row's status, so a call is decided once and run once.
+250 ms. Every write `Invoke` makes to the row (the decision, the hold for
+approval, the move to `executing` and the tool's outcome) is compare-and-set on
+the status it read, so a call is decided once and run once, and a finished
+call is never overwritten: if the row was finished by another writer, Atryum
+does not call the upstream, or, when the tool already ran, logs that its
+outcome was not recorded and leaves the row as it is.
 What is not implemented:
 
 - Caller cancellation marks a still-pending (or approved but not yet running)
@@ -249,9 +253,13 @@ stateDiagram-v2
 `RecordExecution` enforces these transitions (plus `pending_approval --> cancelled`, an
 executor abandoning a call that was never approved). Each report is written only if the
 invocation is still in the status it was read in, so of two reports that race, one is
-recorded and the other gets `409 Conflict`: a finished invocation (succeeded, failed,
-cancelled, denied) is never overwritten. Repeating the recorded outcome is an idempotent
-`200`. Only invocations made by `Submit` accept reports; a `PATCH` for a call the gateway
+recorded: a finished invocation (succeeded, failed, cancelled, denied) is never
+overwritten, and only one `invocation.succeeded`, `invocation.failed` or
+`invocation.cancelled` event is written. Repeating the recorded outcome is an idempotent
+`200` that returns the recorded invocation, whether the repeat arrives after the first
+report or overlaps it (a resend after a client timeout or a proxy `504`): the repeat's
+own `result` or `error` is ignored. A report of a different outcome than the one
+recorded, racing or not, gets `409 Conflict`. Only invocations made by `Submit` accept reports; a `PATCH` for a call the gateway
 proxied (`Invoke`, which has an upstream) gets `403 Forbidden`, since its result is the
 upstream's reply. When inbound auth supplies an agent identity, the service also checks
 that the invocation belongs to that agent (`403` otherwise). In no-auth mode, ownership
