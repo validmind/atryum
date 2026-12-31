@@ -401,9 +401,11 @@ connection only the rows of the tenant in its `app.tenant_id` setting.
   signing keys are cached per tenant and JWKS URL. The JWKS URL is fetched
   through the address guard, under the upstreams' rule: no redirects, a 1 MiB
   cap, never a cloud metadata address, and with `WithPublicUpstreamsOnly`
-  public addresses only. No two tenants may share an
-  issuer and audience, since a token carries nothing else to tell them apart:
-  the embedding program refuses to register a duplicate.
+  public addresses only. For any issuer, a token whose `kid` isn't cached
+  refetches the JWKS at most once every 30 seconds per cache, one fetch at a
+  time; inside that window it is refused as an invalid token. No two tenants
+  may share an issuer and audience, since a token carries nothing else to tell
+  them apart: the embedding program refuses to register a duplicate.
 - The config file's `[[upstreams]]` belong to `default`. Another tenant uses
   only the servers stored for it.
 - Open any pool of your own on Atryum's tables with `atryum.OpenPostgres`, which
