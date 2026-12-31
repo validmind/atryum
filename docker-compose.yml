@@ -112,6 +112,10 @@ services:
       - "8080:8080"
     environment:
       - ATRYUM_MCP_DEBUG=true
+      # Dev stack: the container listens on all its interfaces and the port is
+      # published on the host, so agent routes without [[auth]] need this
+      # explicit opt-in. Add an [[auth]] issuer to drop it.
+      - ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true
     volumes:
       - ./atryum.toml:/app/atryum.toml:ro
     healthcheck:
@@ -128,6 +132,8 @@ services:
 
   # Production: single binary with embedded local UI (off by default)
   # Usage: docker compose --profile prod up atryum-prod
+  # It starts only with an [[auth]] issuer in atryum.toml, or with
+  # ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS=true for an unauthenticated demo.
   atryum-prod:
     profiles: ["prod"]
     build:

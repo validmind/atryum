@@ -339,3 +339,34 @@ func TestLoadTrustedProxies(t *testing.T) {
 		t.Errorf("a bad env value: want an error naming ATRYUM_TRUSTED_PROXIES, got %v", err)
 	}
 }
+
+func TestAllowUnauthenticatedAgents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "atryum.toml")
+	if err := os.WriteFile(path, []byte("[server]\nallow_unauthenticated_agents = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		env  string
+		file string
+		want bool
+	}{
+		{"", "missing.toml", false},
+		{"", path, true},
+		{"false", path, false},
+		{"true", "missing.toml", true},
+		{"not-a-bool", path, true},
+	} {
+		t.Setenv("ATRYUM_ALLOW_UNAUTHENTICATED_AGENTS", tc.env)
+		file := tc.file
+		if file == "missing.toml" {
+			file = filepath.Join(t.TempDir(), file)
+		}
+		cfg, err := Load(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Server.AllowUnauthenticatedAgents != tc.want {
+			t.Errorf("env %q, file %s: AllowUnauthenticatedAgents = %v, want %v", tc.env, tc.file, cfg.Server.AllowUnauthenticatedAgents, tc.want)
+		}
+	}
+}
