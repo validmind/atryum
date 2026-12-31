@@ -78,8 +78,11 @@ type UpstreamCredentials func(ctx context.Context, c UpstreamContact) (UpstreamC
 // forwarded methods, and again just before a call executes, so a held call
 // released later uses the credential as it stands then.
 //
-// A non-nil error aborts that contact, and its message reaches the caller
-// (tools/list: JSON-RPC -32000; a call: invocation.failed). A zero
+// A non-nil error aborts that contact. An UpstreamUnavailable's Message
+// reaches the caller (tools/list: JSON-RPC -32000; a call: its JSON-RPC or
+// HTTP error); any other error's text is logged, and the caller gets a
+// generic message, except when it is recorded on a call that was already
+// going to run (invocation.failed). A zero
 // UpstreamCredential uses only the server's own token and headers. With this
 // option set, Atryum's stored OAuth credentials (oauth_credentials) are never
 // applied, on any path. Atryum never logs the token or header values.

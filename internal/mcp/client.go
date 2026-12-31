@@ -25,6 +25,7 @@ import (
 	"github.com/validmind/atryum/internal/bodycap"
 	"github.com/validmind/atryum/internal/config"
 	"github.com/validmind/atryum/internal/netguard"
+	"github.com/validmind/atryum/internal/publicerr"
 	"github.com/validmind/atryum/internal/version"
 	"github.com/validmind/atryum/pkg/tenant"
 )
@@ -447,7 +448,7 @@ func (r *Resolver) Lookup(ctx context.Context, name string) (Upstream, error) {
 				return candidate, nil
 			}
 		}
-		return Upstream{}, fmt.Errorf("upstream %q not configured or disabled", name)
+		return Upstream{}, publicerr.Errorf("upstream %q not configured or disabled", name)
 	}
 	return upstream, nil
 }
@@ -1101,7 +1102,11 @@ func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, p
 	}
 	if result.StatusCode >= http.StatusBadRequest {
 		c.clearSession(sessionKey(ctx, upstream))
-		return false, fmt.Errorf("upstream initialize using MCP %s failed: http %d: %s", protocolVersion, result.StatusCode, extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
+		err := fmt.Errorf("upstream initialize using MCP %s failed: http %d: %s", protocolVersion, result.StatusCode, extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
+		if result.StatusCode == http.StatusUnauthorized {
+			err = publicerr.Wrap(err, unauthorizedPublicMessage)
+		}
+		return false, err
 	}
 	resultBody, err := DecodeJSONRPCPayload(result, json.RawMessage([]byte("1")))
 	if err != nil {
@@ -1134,13 +1139,20 @@ func (c *Client) initializeHTTPSession(ctx context.Context, upstream Upstream, p
 
 // unauthorizedErr says plainly that the upstream rejected the credential. A
 // 401 usually has no JSON-RPC body, so decoding it would only report
-// "unexpected end of JSON input", which tells the caller nothing.
+// "unexpected end of JSON input", which tells the caller nothing. An agent
+// is told only that the credential was rejected (unauthorizedPublicMessage):
+// the upstream's own reply stays in the error, for the operator and the log.
 func unauthorizedErr(result ForwardResult) error {
 	if result.StatusCode != http.StatusUnauthorized {
 		return nil
 	}
-	return fmt.Errorf("the upstream rejected the credential (HTTP 401): %s", extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
+	err := fmt.Errorf("the upstream rejected the credential (HTTP 401): %s", extractForwardResultErrorDetail(result, json.RawMessage([]byte("1"))))
+	return publicerr.Wrap(err, unauthorizedPublicMessage)
 }
+
+// unauthorizedPublicMessage is what an agent sees when the upstream rejects
+// the credential Atryum sent it.
+const unauthorizedPublicMessage = "the upstream rejected the credential (HTTP 401)"
 
 func decodeRPCResponse(result ForwardResult, expectedID json.RawMessage) (rpcResponse, error) {
 	body, err := DecodeJSONRPCPayload(result, expectedID)

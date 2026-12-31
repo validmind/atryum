@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/validmind/atryum/internal/auth"
+	"github.com/validmind/atryum/internal/publicerr"
 )
 
 const (
@@ -82,7 +83,7 @@ func (s *Service) transitionPlan(ctx context.Context, plan Plan, from PlanStatus
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("plan %s is no longer %s: %w", plan.PlanID, from, ErrPlanConflict)
+			return publicerr.Errorf("plan %s is no longer %s: %w", plan.PlanID, from, ErrPlanConflict)
 		}
 		if s.planEvents == nil {
 			return nil
@@ -126,7 +127,7 @@ func (s *Service) clampPlanTTL(seconds int) int {
 // review. Callers poll GetPlan until the status leaves received/pending_approval.
 func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	// A verified OAuth identity always wins over the self-declared agent_id.
 	// A plan pass is scoped to its agent, so an unidentifiable submitter
@@ -136,16 +137,16 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 		agentID = strings.TrimSpace(req.AgentID)
 	}
 	if agentID == "" {
-		return Plan{}, fmt.Errorf("agent identity is required to submit a plan (authenticate or set agent_id)")
+		return Plan{}, publicerr.New("agent identity is required to submit a plan (authenticate or set agent_id)")
 	}
 	if err := s.refuseDisabledAgent(ctx, agentID); err != nil {
 		return Plan{}, err
 	}
 	if strings.TrimSpace(req.Goal) == "" {
-		return Plan{}, fmt.Errorf("goal is required")
+		return Plan{}, publicerr.New("goal is required")
 	}
 	if len(req.Actions) == 0 {
-		return Plan{}, fmt.Errorf("at least one action is required")
+		return Plan{}, publicerr.New("at least one action is required")
 	}
 	source := req.Source
 	if source == "" {
@@ -153,7 +154,7 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 	}
 	for i, a := range req.Actions {
 		if strings.TrimSpace(a.Tool) == "" {
-			return Plan{}, fmt.Errorf("actions[%d].tool is required", i)
+			return Plan{}, publicerr.Errorf("actions[%d].tool is required", i)
 		}
 		if strings.TrimSpace(a.Server) == "" {
 			req.Actions[i].Server = source
@@ -163,16 +164,16 @@ func (s *Service) SubmitPlan(ctx context.Context, req PlanSubmitRequest) (Plan, 
 	if req.RevisionOf != "" {
 		p, err := s.plans.Get(ctx, req.RevisionOf)
 		if err != nil {
-			return Plan{}, fmt.Errorf("revision_of plan %s not found", req.RevisionOf)
+			return Plan{}, publicerr.Errorf("revision_of plan %s not found", req.RevisionOf)
 		}
 		if p.AgentID != agentID {
-			return Plan{}, fmt.Errorf("revision_of plan %s belongs to a different agent", req.RevisionOf)
+			return Plan{}, publicerr.Errorf("revision_of plan %s belongs to a different agent", req.RevisionOf)
 		}
 		switch p.Status {
 		case PlanStatusNeedsRevision, PlanStatusPendingApproval, PlanStatusApproved:
 			// revisable
 		default:
-			return Plan{}, fmt.Errorf("plan %s cannot be revised from status %s", p.PlanID, p.Status)
+			return Plan{}, publicerr.Errorf("plan %s cannot be revised from status %s", p.PlanID, p.Status)
 		}
 		parent = &p
 	}
@@ -554,7 +555,7 @@ func planEventSuffix(status PlanStatus) string {
 // has elapsed.
 func (s *Service) GetPlan(ctx context.Context, id string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	plan, err := s.plans.Get(ctx, id)
 	if err != nil {
@@ -653,7 +654,7 @@ func (s *Service) ListPlanRevisions(ctx context.Context, id string) ([]Plan, err
 // bounds so lowering the configured ceiling also covers pending stored plans.
 func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	plan, err := s.plans.Get(ctx, id)
 	if err != nil {
@@ -674,7 +675,7 @@ func (s *Service) ApprovePlan(ctx context.Context, id string, ttlSeconds int, ac
 // DenyPlan records a human denial with an optional message.
 func (s *Service) DenyPlan(ctx context.Context, id string, message string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	plan, err := s.plans.Get(ctx, id)
 	if err != nil {
@@ -695,7 +696,7 @@ func (s *Service) DenyPlan(ctx context.Context, id string, message string, actor
 // The agent is expected to submit a new plan with revision_of set.
 func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	if strings.TrimSpace(feedback) == "" {
 		return Plan{}, fmt.Errorf("feedback is required to request a revision")
@@ -715,7 +716,7 @@ func (s *Service) RequestPlanRevision(ctx context.Context, id string, feedback s
 // approval (and who gave it); actorID, who revoked it, goes on the event.
 func (s *Service) ExpirePlan(ctx context.Context, id string, actorID string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	plan, err := s.plans.Get(ctx, id)
 	if err != nil {
@@ -733,7 +734,7 @@ func (s *Service) ExpirePlan(ctx context.Context, id string, actorID string) (Pl
 // approved plan revokes its pass.
 func (s *Service) CancelPlan(ctx context.Context, id string) (Plan, error) {
 	if !s.plansEnabled() {
-		return Plan{}, fmt.Errorf("plan submission is not enabled")
+		return Plan{}, publicerr.New("plan submission is not enabled")
 	}
 	plan, err := s.plans.Get(ctx, id)
 	if err != nil {
@@ -743,7 +744,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (Plan, error) {
 	case PlanStatusReceived, PlanStatusPendingApproval, PlanStatusNeedsRevision, PlanStatusApproved:
 		// cancellable
 	default:
-		return Plan{}, fmt.Errorf("plan %s cannot be cancelled from status %s: %w", id, plan.Status, ErrPlanConflict)
+		return Plan{}, publicerr.Errorf("plan %s cannot be cancelled from status %s: %w", id, plan.Status, ErrPlanConflict)
 	}
 	return s.finalizePlanDecision(ctx, plan, PlanStatusCancelled, plan.Approval, plan.Feedback, "")
 }

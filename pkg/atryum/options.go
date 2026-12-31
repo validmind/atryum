@@ -195,7 +195,9 @@ func WithDecider(d Decider) Option {
 // invocation, with that transaction, once per Atryum event written (and once
 // as "invocation.created" for the insert). An error from h rolls the change
 // back; on the paths that would run a tool, the call then fails without
-// running it.
+// running it. The agent gets a generic error for it and its text is logged,
+// unless h returns a PublicError (or wraps one), whose message the agent
+// gets instead.
 func WithEventHook(h EventHook) Option {
 	return func(o *options) { o.eventHook = h }
 }
