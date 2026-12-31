@@ -1,0 +1,40 @@
+name: Installer tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "install_atryum.sh"
+      - "scripts/test_install_atryum.sh"
+      - ".github/workflows/installer-tests.yml"
+  pull_request:
+    paths:
+      - "install_atryum.sh"
+      - "scripts/test_install_atryum.sh"
+      - ".github/workflows/installer-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: install_atryum.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check installer syntax
+        run: bash -n install_atryum.sh
+
+      - name: Run installer tests
+        run: scripts/test_install_atryum.sh
