@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/validmind/atryum/internal/bodycap"
 )
 
 type invokeRequest struct {
@@ -49,15 +50,9 @@ func main() {
 	}
 
 	endpoint := strings.TrimRight(*baseURL, "/") + "/mcp/" + strings.Trim(*server, "/")
-	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
+	status, respBody, err := invoke(endpoint, body)
 	if err != nil {
-		log.Fatalf("invoke request failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Fatalf("read response: %v", err)
+		log.Fatal(err)
 	}
 
 	if *pretty && json.Valid(respBody) {
@@ -65,12 +60,29 @@ func main() {
 		if err := json.Indent(&out, respBody, "", "  "); err == nil {
 			_, _ = out.WriteTo(os.Stdout)
 			_, _ = os.Stdout.Write([]byte("\n"))
-			os.Exit(exitCode(resp.StatusCode))
+			os.Exit(exitCode(status))
 		}
 	}
 
 	fmt.Println(string(respBody))
-	os.Exit(exitCode(resp.StatusCode))
+	os.Exit(exitCode(status))
+}
+
+// invoke posts body to endpoint and returns the reply's status and body.
+func invoke(endpoint string, body []byte) (int, []byte, error) {
+	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, fmt.Errorf("invoke request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Same cap as every other reply Atryum reads (10 MiB): a reply past it
+	// fails with bodycap.ErrTooLarge rather than being read into memory whole.
+	respBody, err := bodycap.ReadAll(resp.Body, bodycap.Result)
+	if err != nil {
+		return 0, nil, fmt.Errorf("read response: %w", err)
+	}
+	return resp.StatusCode, respBody, nil
 }
 
 func exitCode(statusCode int) int {
